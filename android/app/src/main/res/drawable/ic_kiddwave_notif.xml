@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="220"
+    android:viewportHeight="120">
+    <!-- Left Equalizer Bars -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M15.5,42A7.5,7.5 0 0,1 23,49.5V70.5A7.5,7.5 0 0,1 8,70.5V49.5A7.5,7.5 0 0,1 15.5,42Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M37.5,29A8.5,8.5 0 0,1 46,37.5V82.5A8.5,8.5 0 0,1 29,82.5V37.5A8.5,8.5 0 0,1 37.5,29Z" />
+
+    <!-- Right Equalizer Bars -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M182.5,29A8.5,8.5 0 0,1 191,37.5V82.5A8.5,8.5 0 0,1 174,82.5V37.5A8.5,8.5 0 0,1 182.5,29Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M204.5,42A7.5,7.5 0 0,1 212,49.5V70.5A7.5,7.5 0 0,1 197,70.5V49.5A7.5,7.5 0 0,1 204.5,42Z" />
+
+    <!-- Wave Ribbon Arch -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M56,36 C68,35 77,52 87,73 C91,81 96,81 100,71 L111,36 C114,25 120,22 125,25 C121,29 118,37 115,47 L103,82 C95,98 79,98 69,80 C61,64 57,49 56,36 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M111,33 C117,20 129,20 136,37 L146,66 C150,76 156,75 164,59 C160,77 151,92 138,92 C127,92 120,76 112,52 Z" />
+</vector>

@@ -15,29 +15,32 @@ export type EqBandKey =
   | 'band3600Hz'
   | 'band14000Hz';
 
+export type SelectableEqPreset = Exclude<EqualizerPreset, 'custom'>;
+
 export interface EqBandDefinition {
   key: EqBandKey;
   frequency: number;
+  acousticFrequency: number;
   label: string;
   filterType: BiquadFilterType;
   q: number;
 }
 
 export const EQ_BANDS: EqBandDefinition[] = [
-  { key: 'band60Hz', frequency: 60, label: '60Hz', filterType: 'lowshelf', q: 0.7 },
-  { key: 'band230Hz', frequency: 230, label: '230Hz', filterType: 'peaking', q: 1.0 },
-  { key: 'band910Hz', frequency: 910, label: '910Hz', filterType: 'peaking', q: 1.0 },
-  { key: 'band3600Hz', frequency: 3600, label: '3.6kHz', filterType: 'peaking', q: 1.0 },
-  { key: 'band14000Hz', frequency: 14000, label: '14kHz', filterType: 'highshelf', q: 0.7 },
+  { key: 'band60Hz', frequency: 60, acousticFrequency: 95, label: '60Hz', filterType: 'lowshelf', q: 0.7 },
+  { key: 'band230Hz', frequency: 230, acousticFrequency: 240, label: '230Hz', filterType: 'peaking', q: 0.9 },
+  { key: 'band910Hz', frequency: 910, acousticFrequency: 910, label: '910Hz', filterType: 'peaking', q: 0.95 },
+  { key: 'band3600Hz', frequency: 3600, acousticFrequency: 3600, label: '3.6kHz', filterType: 'peaking', q: 0.9 },
+  { key: 'band14000Hz', frequency: 14000, acousticFrequency: 11000, label: '14kHz', filterType: 'highshelf', q: 0.7 },
 ];
 
 export interface EqPresetDefinition {
-  id: EqualizerPreset;
+  id: SelectableEqPreset;
   label: string;
   gains: Record<EqBandKey, number>;
 }
 
-export const EQ_PRESETS: Record<EqualizerPreset, EqPresetDefinition> = {
+export const EQ_PRESETS: Record<SelectableEqPreset, EqPresetDefinition> = {
   flat: {
     id: 'flat',
     label: 'Flat',
@@ -46,29 +49,43 @@ export const EQ_PRESETS: Record<EqualizerPreset, EqPresetDefinition> = {
   bass_boost: {
     id: 'bass_boost',
     label: 'Bass Boost',
-    gains: { band60Hz: 7.5, band230Hz: 4.5, band910Hz: 0, band3600Hz: 1, band14000Hz: 1.5 },
+    gains: { band60Hz: 8.5, band230Hz: 5.5, band910Hz: 0, band3600Hz: 1, band14000Hz: 2 },
   },
   pop: {
     id: 'pop',
     label: 'Pop',
-    gains: { band60Hz: 2, band230Hz: 1, band910Hz: 2.5, band3600Hz: 4, band14000Hz: 3 },
+    gains: { band60Hz: 2.5, band230Hz: 1.5, band910Hz: 2.5, band3600Hz: 4.5, band14000Hz: 3.5 },
   },
   rock: {
     id: 'rock',
     label: 'Rock',
-    gains: { band60Hz: 4.5, band230Hz: 2, band910Hz: -1, band3600Hz: 3.5, band14000Hz: 4.5 },
+    gains: { band60Hz: 5, band230Hz: 2, band910Hz: -1.5, band3600Hz: 4, band14000Hz: 5 },
   },
   vocal: {
     id: 'vocal',
     label: 'Vocal',
-    gains: { band60Hz: -3, band230Hz: -1, band910Hz: 4, band3600Hz: 5, band14000Hz: 2 },
+    gains: { band60Hz: -3.5, band230Hz: -1, band910Hz: 4.5, band3600Hz: 5.5, band14000Hz: 2.5 },
   },
   electronic: {
     id: 'electronic',
     label: 'Electronic',
-    gains: { band60Hz: 6, band230Hz: 2.5, band910Hz: -1.5, band3600Hz: 3.5, band14000Hz: 5.5 },
+    gains: { band60Hz: 6.5, band230Hz: 3, band910Hz: -2, band3600Hz: 4, band14000Hz: 6 },
   },
 };
+
+export const EQ_PRESET_ORDER: SelectableEqPreset[] = [
+  'flat',
+  'bass_boost',
+  'pop',
+  'rock',
+  'vocal',
+  'electronic',
+];
+
+export function getEqPresetLabel(preset: EqualizerPreset): string {
+  if (preset === 'custom') return 'Custom';
+  return EQ_PRESETS[preset]?.label || 'Flat';
+}
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   normalizationEnabled: true,
@@ -93,6 +110,9 @@ export function applyEqPreset(
   current: EqualizerSettings,
   preset: EqualizerPreset
 ): EqualizerSettings {
+  if (preset === 'custom') {
+    return { ...current, preset: 'custom' };
+  }
   const def = EQ_PRESETS[preset] || EQ_PRESETS.flat;
   return {
     ...current,
@@ -115,7 +135,7 @@ export function updateEqBand(
     [band]: clampEqDb(dbValue),
   };
 
-  const matchingPreset = (Object.keys(EQ_PRESETS) as EqualizerPreset[]).find((presetId) => {
+  const matchingPreset = EQ_PRESET_ORDER.find((presetId) => {
     const g = EQ_PRESETS[presetId].gains;
     return (
       Math.abs(next.band60Hz - g.band60Hz) < 0.05 &&
@@ -126,10 +146,84 @@ export function updateEqBand(
     );
   });
 
-  if (matchingPreset) {
-    next.preset = matchingPreset;
-  }
+  next.preset = matchingPreset ?? 'custom';
   return next;
+}
+
+/**
+ * Computes subtle linear headroom trim when positive EQ gains stack heavily,
+ * preventing digital clipping while preserving punchy perceived gain.
+ */
+export function computeAutoHeadroomGain(eq: EqualizerSettings): number {
+  const maxBoost = Math.max(
+    0,
+    eq.band60Hz,
+    eq.band230Hz,
+    eq.band910Hz,
+    eq.band3600Hz,
+    eq.band14000Hz
+  );
+  if (maxBoost <= 2) return 1.0;
+  const trimDb = Math.min(4.5, (maxBoost - 2) * 0.38);
+  return Math.pow(10, -trimDb / 20);
+}
+
+/**
+ * Computes approximate perceptual EQ magnitude response (in dB) at arbitrary frequencies
+ * for the visual EQ curve without requiring a live AudioContext.
+ */
+export const CURVE_SAMPLE_FREQUENCIES = [
+  32, 60, 110, 230, 460, 910, 1800, 3600, 7200, 14000, 18000,
+];
+
+export function computeEqCurvePoints(
+  eq: EqualizerSettings,
+  frequencies: number[] = CURVE_SAMPLE_FREQUENCIES
+): number[] {
+  return frequencies.map((freq) => {
+    let totalDb = 0;
+    const logF = Math.log2(Math.max(20, freq));
+
+    for (const band of EQ_BANDS) {
+      const g = eq[band.key] ?? 0;
+      if (Math.abs(g) < 0.01) continue;
+      const logCenter = Math.log2(band.acousticFrequency);
+      const octDiff = logF - logCenter;
+
+      if (band.filterType === 'lowshelf') {
+        const w = 1 / (1 + Math.exp(octDiff * 2.4));
+        totalDb += g * w;
+      } else if (band.filterType === 'highshelf') {
+        const w = 1 / (1 + Math.exp(-octDiff * 2.4));
+        totalDb += g * w;
+      } else {
+        const sigma = 0.85;
+        const w = Math.exp(-(octDiff * octDiff) / (2 * sigma * sigma));
+        totalDb += g * w;
+      }
+    }
+
+    return Math.round(Math.min(14, Math.max(-14, totalDb)) * 100) / 100;
+  });
+}
+
+export function serializeAudioBridgePayload(
+  settings: AudioSettings,
+  enableNativeDsp: boolean
+): string {
+  const clean = sanitizeAudioSettings(settings);
+  return JSON.stringify({
+    enableNativeDsp,
+    normalizationEnabled: clean.normalizationEnabled,
+    preset: clean.equalizer.preset,
+    bands: [
+      clean.equalizer.band60Hz,
+      clean.equalizer.band230Hz,
+      clean.equalizer.band910Hz,
+      clean.equalizer.band3600Hz,
+      clean.equalizer.band14000Hz,
+    ],
+  });
 }
 
 export function sanitizeAudioSettings(raw: unknown): AudioSettings {
@@ -142,8 +236,12 @@ export function sanitizeAudioSettings(raw: unknown): AudioSettings {
   const obj = raw as Partial<AudioSettings>;
   const eqRaw = (obj.equalizer || {}) as Partial<EqualizerSettings>;
   const presetCandidate = eqRaw.preset;
-  const preset: EqualizerPreset =
-    presetCandidate && presetCandidate in EQ_PRESETS ? presetCandidate : 'flat';
+  const isKnownPreset =
+    presetCandidate === 'custom' ||
+    Boolean(presetCandidate && presetCandidate in EQ_PRESETS);
+  const preset: EqualizerPreset = isKnownPreset && presetCandidate ? presetCandidate : 'flat';
+  const fallbackGains =
+    preset === 'custom' ? EQ_PRESETS.flat.gains : EQ_PRESETS[preset].gains;
 
   return {
     normalizationEnabled:
@@ -153,11 +251,11 @@ export function sanitizeAudioSettings(raw: unknown): AudioSettings {
     crossfadeSeconds: normalizeCrossfadeSeconds(obj.crossfadeSeconds),
     equalizer: {
       preset,
-      band60Hz: clampEqDb(Number(eqRaw.band60Hz ?? EQ_PRESETS[preset].gains.band60Hz)),
-      band230Hz: clampEqDb(Number(eqRaw.band230Hz ?? EQ_PRESETS[preset].gains.band230Hz)),
-      band910Hz: clampEqDb(Number(eqRaw.band910Hz ?? EQ_PRESETS[preset].gains.band910Hz)),
-      band3600Hz: clampEqDb(Number(eqRaw.band3600Hz ?? EQ_PRESETS[preset].gains.band3600Hz)),
-      band14000Hz: clampEqDb(Number(eqRaw.band14000Hz ?? EQ_PRESETS[preset].gains.band14000Hz)),
+      band60Hz: clampEqDb(Number(eqRaw.band60Hz ?? fallbackGains.band60Hz)),
+      band230Hz: clampEqDb(Number(eqRaw.band230Hz ?? fallbackGains.band230Hz)),
+      band910Hz: clampEqDb(Number(eqRaw.band910Hz ?? fallbackGains.band910Hz)),
+      band3600Hz: clampEqDb(Number(eqRaw.band3600Hz ?? fallbackGains.band3600Hz)),
+      band14000Hz: clampEqDb(Number(eqRaw.band14000Hz ?? fallbackGains.band14000Hz)),
     },
   };
 }

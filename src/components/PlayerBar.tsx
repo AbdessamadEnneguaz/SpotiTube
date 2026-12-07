@@ -39,6 +39,7 @@ interface PlayerBarProps {
   isQueueOpen: boolean;
   isLyricsOpen: boolean;
   isEqCustomized?: boolean;
+  accentRgb?: string;
   queueCount: number;
   onPlayPause: () => void;
   onNext: () => void;
@@ -72,6 +73,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   isQueueOpen,
   isLyricsOpen,
   isEqCustomized = false,
+  accentRgb,
   queueCount,
   onPlayPause,
   onNext,
@@ -125,15 +127,24 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
 
   const handleOfflineClick = () => {
     if (!currentTrack) return;
-    if (isSavedOffline) {
-      onDeleteOffline?.(currentTrack.youtubeId);
-    } else if (downloadProgress === null) {
-      onSaveOffline?.(currentTrack);
+    if (downloadProgress === null) {
+      if (onSaveOffline) {
+        onSaveOffline(currentTrack);
+      } else if (isSavedOffline) {
+        onDeleteOffline?.(currentTrack.youtubeId);
+      }
     }
   };
 
   return (
-    <footer className="frame-3d-console backdrop-blur-xl text-[#A39E9F] select-none z-40 relative shrink-0 md:pb-[env(safe-area-inset-bottom)]">
+    <footer
+      className="frame-3d-console backdrop-blur-xl text-[#A39E9F] select-none z-40 relative shrink-0 md:pb-[env(safe-area-inset-bottom)] transition-colors duration-700"
+      style={
+        accentRgb && currentTrack
+          ? { borderTopColor: `rgba(${accentRgb}, 0.42)` }
+          : undefined
+      }
+    >
       {/* MOBILE MINI-PLAYER (< sm): Top-edge interactive scrubber + compact bar */}
       <div className="sm:hidden">
         <div className="relative w-full h-1.5 bg-white/15 group cursor-pointer">
@@ -306,9 +317,16 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                 <button
                   type="button"
                   onClick={onOpenExpandedCover}
-                  className="text-white text-sm font-semibold truncate hover:underline cursor-pointer block text-left w-full"
+                  className="text-white text-sm font-semibold truncate hover:underline cursor-pointer flex items-center gap-2 text-left w-full"
                 >
-                  {currentTrack.title}
+                  {isPlaying && (
+                    <span aria-hidden="true" className="inline-flex items-end gap-[2px] h-3 shrink-0">
+                      <span className="w-[2.5px] h-3 bg-[#EF4444] rounded-full eq-bar" />
+                      <span className="w-[2.5px] h-3 bg-[#FF5A52] rounded-full eq-bar eq-bar-delay-1" />
+                      <span className="w-[2.5px] h-3 bg-[#EF4444] rounded-full eq-bar eq-bar-delay-2" />
+                    </span>
+                  )}
+                  <span className="truncate">{currentTrack.title}</span>
                 </button>
                 <div className="text-xs text-[#A39E9F] truncate flex items-center gap-1.5 mt-0.5">
                   <span className="truncate">{currentTrack.artist}</span>
@@ -335,15 +353,15 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                   onClick={handleOfflineClick}
                   aria-label={
                     isSavedOffline
-                      ? 'Saved offline — click to remove'
-                      : 'Download for offline listening'
+                      ? 'Saved in App — click for download options'
+                      : 'Download to App or Phone'
                   }
                   title={
                     typeof downloadProgress === 'number' && downloadProgress < 100
                       ? `Downloading ${downloadProgress}%`
                       : isSavedOffline
-                        ? 'Downloaded offline (click to remove)'
-                        : 'Save offline to device'
+                        ? 'Saved in App (click to save to device or remove)'
+                        : 'Save in App or download to Phone'
                   }
                   className={`p-2 rounded-lg transition-colors cursor-pointer ${
                     isSavedOffline

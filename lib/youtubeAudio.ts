@@ -66,7 +66,8 @@ export function clampByteRange(
 const PIPED_AUDIO_MIRRORS = [
   'https://pipedapi.kavin.rocks',
   'https://pipedapi.adminforge.de',
-  'https://api.piped.private.coffee'
+  'https://api.piped.private.coffee',
+  'https://pipedapi.ducks.party'
 ];
 
 const INVIDIOUS_AUDIO_MIRRORS = [
@@ -101,7 +102,8 @@ function isAllowedStreamHost(rawUrl: unknown): boolean {
       host === 'yewtu.be' ||
       host === 'pipedapi.kavin.rocks' ||
       host === 'pipedapi.adminforge.de' ||
-      host === 'api.piped.private.coffee'
+      host === 'api.piped.private.coffee' ||
+      host === 'pipedapi.ducks.party'
     ) {
       return true;
     }
@@ -109,82 +111,110 @@ function isAllowedStreamHost(rawUrl: unknown): boolean {
       /^[a-z0-9-]+proxy[a-z0-9-]*\.[a-z0-9.-]+$/.test(host) &&
       (host.endsWith('.kavin.rocks') ||
         host.endsWith('.adminforge.de') ||
-        host.endsWith('.private.coffee'))
+        host.endsWith('.private.coffee') ||
+        host.endsWith('.ducks.party'))
     );
   } catch {
     return false;
   }
 }
 
+const INNERTUBE_AUDIO_CLIENTS = [
+  {
+    clientName: 'ANDROID_VR',
+    clientVersion: '1.59.24',
+    userAgent:
+      'com.google.android.apps.youtube.vr.oculus/1.59.24 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+  },
+  {
+    clientName: 'IOS',
+    clientVersion: '19.29.1',
+    userAgent:
+      'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
+  },
+  {
+    clientName: 'ANDROID_MUSIC',
+    clientVersion: '6.42.52',
+    userAgent:
+      'com.google.android.apps.youtube.music/6.42.52 (Linux; U; Android 13; Pixel 7) gzip',
+  },
+];
+
 async function fetchAudioStreamFromInnerTube(videoId: string): Promise<CachedAudioStream | null> {
-  try {
-    const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept-Language': 'en-US,en;q=0.9'
-      },
-      body: JSON.stringify({
-        videoId,
-        context: {
-          client: {
-            clientName: 'ANDROID_VR',
-            clientVersion: '1.59.24',
-            hl: 'en',
-            gl: 'US'
-          }
-        }
-      }),
-      signal: AbortSignal.timeout(4500)
-    });
+  let sawRateLimit = false;
+  for (const cfg of INNERTUBE_AUDIO_CLIENTS) {
+    try {
+      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'User-Agent': cfg.userAgent,
+        },
+        body: JSON.stringify({
+          videoId,
+          context: {
+            client: {
+              clientName: cfg.clientName,
+              clientVersion: cfg.clientVersion,
+              hl: 'en',
+              gl: 'US',
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(4500),
+      });
 
-    if (res.status === 429 || res.status === 403) {
-      throw new AudioRateLimitError(`InnerTube audio HTTP ${res.status}`);
-    }
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data?.playabilityStatus?.status !== 'OK') {
-      const reason = String(data?.playabilityStatus?.reason || '').toLowerCase();
-      if (reason.includes('sign in') || reason.includes('429') || reason.includes('rate')) {
-        throw new AudioRateLimitError('InnerTube verification triggered');
+      if (res.status === 429 || res.status === 403) {
+        sawRateLimit = true;
+        continue;
       }
-      return null;
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data?.playabilityStatus?.status !== 'OK') {
+        const reason = String(data?.playabilityStatus?.reason || '').toLowerCase();
+        if (reason.includes('sign in') || reason.includes('429') || reason.includes('rate')) {
+          sawRateLimit = true;
+        }
+        continue;
+      }
+
+      const adaptiveFormats = Array.isArray(data?.streamingData?.adaptiveFormats)
+        ? data.streamingData.adaptiveFormats
+        : [];
+
+      const mp4Audios = adaptiveFormats.filter(
+        (f: any) =>
+          typeof f?.mimeType === 'string' &&
+          f.mimeType.includes('audio/mp4') &&
+          isAllowedStreamHost(f?.url)
+      );
+      const anyAudios = adaptiveFormats.filter(
+        (f: any) =>
+          typeof f?.mimeType === 'string' &&
+          f.mimeType.startsWith('audio/') &&
+          isAllowedStreamHost(f?.url)
+      );
+
+      const pool = mp4Audios.length > 0 ? mp4Audios : anyAudios;
+      if (pool.length === 0) continue;
+
+      pool.sort((a: any, b: any) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+      const best = pool[0];
+      const parsedLen = Number.parseInt(String(best.contentLength || ''), 10);
+
+      return {
+        url: String(best.url),
+        mimeType: String(best.mimeType).split(';')[0] || 'audio/mp4',
+        contentLength: Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : null,
+        expiresAt: Date.now() + AUDIO_CACHE_TTL_MS,
+      };
+    } catch {
+      // try next client
     }
-
-    const adaptiveFormats = Array.isArray(data?.streamingData?.adaptiveFormats)
-      ? data.streamingData.adaptiveFormats
-      : [];
-
-    const mp4Audios = adaptiveFormats.filter(
-      (f: any) =>
-        typeof f?.mimeType === 'string' &&
-        f.mimeType.includes('audio/mp4') &&
-        isAllowedStreamHost(f?.url)
-    );
-    const anyAudios = adaptiveFormats.filter(
-      (f: any) =>
-        typeof f?.mimeType === 'string' &&
-        f.mimeType.startsWith('audio/') &&
-        isAllowedStreamHost(f?.url)
-    );
-
-    const pool = mp4Audios.length > 0 ? mp4Audios : anyAudios;
-    if (pool.length === 0) return null;
-
-    pool.sort((a: any, b: any) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
-    const best = pool[0];
-    const parsedLen = Number.parseInt(String(best.contentLength || ''), 10);
-
-    return {
-      url: String(best.url),
-      mimeType: String(best.mimeType).split(';')[0] || 'audio/mp4',
-      contentLength: Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : null,
-      expiresAt: Date.now() + AUDIO_CACHE_TTL_MS
-    };
-  } catch (err) {
-    if (err instanceof AudioRateLimitError) throw err;
-    return null;
   }
+  if (sawRateLimit) throw new AudioRateLimitError('InnerTube verification triggered');
+  return null;
 }
 
 async function fetchAudioStreamFromPiped(videoId: string): Promise<CachedAudioStream | null> {

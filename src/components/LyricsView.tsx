@@ -1,16 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Maximize2,
   Minimize2,
   Play,
   Pause,
-  SlidersHorizontal,
-  RotateCcw,
   Music,
 } from 'lucide-react';
 import { Track, LyricsData } from '../types/music';
 import { findActiveLyricIndex } from '../utils/lrcParser';
+import { computeAutoSyncOffset } from '../utils/lyricsSync';
+import { useSyncedPlaybackTime } from '../utils/useSyncedPlaybackTime';
 import { formatDuration } from '../utils/formatters';
 import { useAlbumColor } from '../utils/useAlbumColor';
 import { CoverImage } from './CoverImage';
@@ -24,6 +24,7 @@ interface LyricsViewProps {
   currentTime: number;
   duration: number;
   isPlaying: boolean;
+  detectedLeadingSilenceSec?: number | null;
   onPlayPause: () => void;
   onSeek: (seconds: number) => void;
 }
@@ -37,52 +38,84 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   currentTime,
   duration,
   isPlaying,
+  detectedLeadingSilenceSec = null,
   onPlayPause,
   onSeek,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const activeLineRef = useRef<HTMLButtonElement>(null);
+  const needsInstantScrollRef = useRef<boolean>(true);
+  const userScrollPauseUntilRef = useRef<number>(0);
+
   const [isFullScreen, setIsFullScreen] = useState(true);
-  const [syncOffset, setSyncOffset] = useState<number>(0);
-  const [showSyncPopover, setShowSyncPopover] = useState(false);
   const [isSeeking, setIsSeeking] = useState(false);
   const [seekValue, setSeekValue] = useState(0);
 
   const palette = useAlbumColor(track?.thumbnail, track?.youtubeId);
 
-  // Reset calibration & popover when track switches
   useEffect(() => {
-    setSyncOffset(0);
-    setShowSyncPopover(false);
-  }, [track?.youtubeId]);
+    if (isOpen) {
+      needsInstantScrollRef.current = true;
+      userScrollPauseUntilRef.current = 0;
+    }
+  }, [isOpen, track?.youtubeId]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (showSyncPopover) {
-          setShowSyncPopover(false);
-        } else {
-          onClose();
-        }
+        onClose();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose, showSyncPopover]);
+  }, [isOpen, onClose]);
+
+  const effectiveDuration =
+    duration > 0 ? duration : track?.durationSeconds || 0;
 
   const syncedLines = lyricsData.syncedLines;
-  const effectiveTime = Math.max(0, currentTime + syncOffset);
+
+  const autoSyncOffset = useMemo(
+    () =>
+      computeAutoSyncOffset({
+        actualDurationSec: effectiveDuration,
+        matchedDurationSec: lyricsData.matchedDuration,
+        lines: syncedLines,
+        detectedLeadingSilenceSec,
+      }),
+    [
+      effectiveDuration,
+      lyricsData.matchedDuration,
+      syncedLines,
+      detectedLeadingSilenceSec,
+    ]
+  );
+
+  const smoothTime = useSyncedPlaybackTime(
+    currentTime,
+    isPlaying,
+    isSeeking,
+    track?.youtubeId
+  );
+
+  const effectiveTime = Math.max(0, smoothTime + autoSyncOffset);
   const activeIndex = findActiveLyricIndex(syncedLines, effectiveTime);
 
-  // Smooth auto-scroll centering the active lyric line
+  // Instant center on open/track-switch, smooth auto-center on live line transitions
   useEffect(() => {
-    if (isOpen && activeLineRef.current && containerRef.current) {
-      activeLineRef.current.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center',
-      });
+    if (!isOpen || activeIndex < 0 || !activeLineRef.current || !containerRef.current) {
+      return;
     }
+    if (Date.now() < userScrollPauseUntilRef.current && !needsInstantScrollRef.current) {
+      return;
+    }
+    const behavior: ScrollBehavior = needsInstantScrollRef.current ? 'auto' : 'smooth';
+    needsInstantScrollRef.current = false;
+    activeLineRef.current.scrollIntoView({
+      behavior,
+      block: 'center',
+    });
   }, [activeIndex, isOpen]);
 
   if (!isOpen) return null;
@@ -92,13 +125,15 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
     ? lyricsData.plainText.split(/\r?\n/)
     : [];
 
-  const effectiveDuration =
-    duration > 0 ? duration : track?.durationSeconds || 0;
   const displayTime = isSeeking ? seekValue : currentTime;
   const progressPercent =
     effectiveDuration > 0
       ? Math.min(100, Math.max(0, (displayTime / effectiveDuration) * 100))
       : 0;
+
+  const pauseAutoScrollBriefly = () => {
+    userScrollPauseUntilRef.current = Date.now() + 2500;
+  };
 
   return (
     <div
@@ -142,30 +177,8 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
           </div>
         </div>
 
-        {/* Right Header Controls: Sync Calibration Popover Trigger, Dock/Fullscreen, ChevronDown */}
+        {/* Right Header Controls: Dock/Fullscreen, ChevronDown (Sync is 100% automatic) */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {hasSynced && (
-            <button
-              type="button"
-              onClick={() => setShowSyncPopover((prev) => !prev)}
-              aria-label="Toggle Sync Calibration"
-              aria-expanded={showSyncPopover}
-              title="Lyrics sync timing"
-              className={`min-h-[36px] px-2.5 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer border ${
-                showSyncPopover || syncOffset !== 0
-                  ? 'bg-white text-black border-white'
-                  : 'bg-black/25 text-white/90 border-white/15 hover:bg-black/45'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="font-mono tabular-nums text-[11px]">
-                {syncOffset === 0
-                  ? 'Sync'
-                  : `${syncOffset > 0 ? '+' : ''}${syncOffset.toFixed(1)}s`}
-              </span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => setIsFullScreen((prev) => !prev)}
@@ -190,62 +203,13 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
             <ChevronDown className="w-5 h-5" />
           </button>
         </div>
-
-        {/* Floating Sync-Offset Pill Popover */}
-        {hasSynced && showSyncPopover && (
-          <div
-            role="region"
-            aria-label="Lyrics sync calibration"
-            className="absolute right-4 sm:right-7 top-full mt-1 z-20 w-64 rounded-2xl bg-[#121011]/95 backdrop-blur-xl border border-white/15 p-3.5 shadow-[0_18px_40px_rgba(0,0,0,0.85)] space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-white/80">
-                Timing Offset
-              </span>
-              <span className="font-mono font-bold text-xs text-white tabular-nums">
-                {syncOffset === 0
-                  ? '0.0s'
-                  : `${syncOffset > 0 ? '+' : ''}${syncOffset.toFixed(1)}s`}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setSyncOffset((prev) => Math.round((prev - 0.5) * 10) / 10)
-                }
-                className="flex-1 min-h-[38px] rounded-xl bg-white/10 hover:bg-white/20 text-white font-mono text-xs font-bold cursor-pointer transition-colors"
-              >
-                -0.5s
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setSyncOffset((prev) => Math.round((prev + 0.5) * 10) / 10)
-                }
-                className="flex-1 min-h-[38px] rounded-xl bg-white/10 hover:bg-white/20 text-white font-mono text-xs font-bold cursor-pointer transition-colors"
-              >
-                +0.5s
-              </button>
-              {syncOffset !== 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSyncOffset(0)}
-                  aria-label="Reset sync offset"
-                  className="min-w-[38px] min-h-[38px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-        )}
       </header>
 
       {/* Scrollable Spotify Lyrics Canvas */}
       <div
         ref={containerRef}
+        onWheel={pauseAutoScrollBriefly}
+        onTouchMove={pauseAutoScrollBriefly}
         className="flex-1 overflow-y-auto px-6 sm:px-10 py-10 sm:py-14 scrollbar-thin"
       >
         <div
@@ -268,8 +232,12 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                   type="button"
                   key={`${line.time}-${idx}`}
                   ref={isActive ? activeLineRef : null}
-                  onClick={() => onSeek(Math.max(0, line.time - syncOffset))}
-                  className={`block w-full text-left font-sans text-2xl md:text-4xl font-extrabold leading-snug tracking-tight origin-left transition-all duration-300 cursor-pointer focus:outline-none focus-visible:underline ${
+                  data-active-lyric={isActive ? 'true' : undefined}
+                  onClick={() => {
+                    userScrollPauseUntilRef.current = 0;
+                    onSeek(Math.max(0, line.time - autoSyncOffset));
+                  }}
+                  className={`block w-full text-left font-sans text-2xl md:text-4xl font-extrabold leading-snug tracking-tight origin-left transition-all duration-200 cursor-pointer focus:outline-none focus-visible:underline ${
                     isActive
                       ? 'text-white opacity-100 scale-[1.02]'
                       : isPast
@@ -366,7 +334,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
             <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-white/75">
               <span>{formatDuration(displayTime)}</span>
               <span className="font-sans text-[10px] font-semibold tracking-wide text-white/60 uppercase">
-                {hasSynced ? 'Synced · LRCLIB' : lyricsData.plainText ? 'Lyrics · LRCLIB' : 'LRCLIB'}
+                {hasSynced ? 'Auto-Synced · LRCLIB' : lyricsData.plainText ? 'Lyrics · LRCLIB' : 'LRCLIB'}
               </span>
               <span>{formatDuration(effectiveDuration)}</span>
             </div>

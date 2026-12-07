@@ -8,7 +8,6 @@ import {
   FolderPlus,
   UserRound,
   Download,
-  Trash2,
 } from 'lucide-react';
 import { Track, Playlist } from '../types/music';
 import { CoverImage } from './CoverImage';
@@ -61,12 +60,12 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
 
   return (
     <div
-      className={`group flex items-center gap-2.5 sm:gap-4 px-2.5 sm:px-4 py-2.5 rounded-xl transition-colors text-sm border ${
+      className={`group flex items-center gap-2.5 sm:gap-4 px-2.5 sm:px-4 py-2.5 rounded-xl transition-all active:scale-[0.992] text-sm border ${
         isOfflineDisabled
           ? 'opacity-45 text-[#6F6A6B] border-transparent cursor-not-allowed'
           : isCurrent
-            ? 'bg-[#EF2323]/12 border-[#EF2323]/40 text-white'
-            : 'border-transparent text-[#A39E9F] hover:bg-white/[0.04] hover:border-white/[0.08]'
+            ? 'bg-[#EF2323]/14 border-[#EF2323]/45 text-white shadow-[0_8px_22px_-12px_rgba(239,68,68,0.45)]'
+            : 'border-transparent text-[#A39E9F] hover:bg-white/[0.05] hover:border-white/[0.08]'
       }`}
     >
       {/* Index or Play Indicator */}
@@ -79,9 +78,9 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
             className="w-5 h-5 flex items-center justify-center text-[#EF2323] cursor-pointer"
           >
             <div className="flex items-end gap-0.5 h-3.5">
-              <span className="w-0.5 bg-[#EF2323] h-3.5 rounded-sm" />
-              <span className="w-0.5 bg-[#FF443A] h-2 rounded-sm" />
-              <span className="w-0.5 bg-[#EF2323] h-3 rounded-sm" />
+              <span className="w-[3px] bg-[#EF4444] h-3.5 rounded-full eq-bar" />
+              <span className="w-[3px] bg-[#FF5A52] h-3.5 rounded-full eq-bar eq-bar-delay-1" />
+              <span className="w-[3px] bg-[#EF4444] h-3.5 rounded-full eq-bar eq-bar-delay-2" />
             </div>
           </button>
         ) : (
@@ -190,21 +189,19 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
           <button
             type="button"
             onClick={() => {
-              if (isSavedOffline && onDeleteOffline) {
-                onDeleteOffline(track.youtubeId);
-              } else if (!isDownloading) {
+              if (!isDownloading) {
                 onSaveOffline(track);
               }
             }}
             disabled={isOfflineDisabled || isDownloading}
             title={
               isSavedOffline
-                ? 'Saved offline (click to remove)'
+                ? 'Saved in App (click to save to Phone or remove)'
                 : isDownloading
-                  ? `Saving offline (${downloadProgress}%)`
-                  : 'Save track offline'
+                  ? `Saving (${downloadProgress}%)`
+                  : 'Download to App or Phone'
             }
-            aria-label={isSavedOffline ? `Remove ${track.title} from offline library` : `Save ${track.title} offline`}
+            aria-label={isSavedOffline ? `Download options for ${track.title}` : `Download ${track.title}`}
             className={`hidden sm:inline-flex p-1.5 rounded-lg transition-all cursor-pointer disabled:opacity-40 ${
               isSavedOffline
                 ? 'text-[#FF443A] opacity-100'
@@ -303,9 +300,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
                 <button
                   type="button"
                   onClick={() => {
-                    if (isSavedOffline && onDeleteOffline) {
-                      onDeleteOffline(track.youtubeId);
-                    } else if (!isDownloading) {
+                    if (!isDownloading) {
                       onSaveOffline(track);
                     }
                     setShowMenu(false);
@@ -314,13 +309,13 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
                 >
                   {isSavedOffline ? (
                     <>
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Remove Offline Audio</span>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Download Options (Saved)</span>
                     </>
                   ) : (
                     <>
                       <Download className="w-3.5 h-3.5" />
-                      <span>{isDownloading ? `Saving (${downloadProgress}%)` : 'Save Offline'}</span>
+                      <span>{isDownloading ? `Downloading (${downloadProgress}%)` : 'Download (App / Phone)'}</span>
                     </>
                   )}
                 </button>

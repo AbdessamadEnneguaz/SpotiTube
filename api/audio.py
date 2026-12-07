@@ -36,12 +36,31 @@ PIPED_MIRRORS = (
     "https://pipedapi.kavin.rocks",
     "https://pipedapi.adminforge.de",
     "https://api.piped.private.coffee",
+    "https://pipedapi.ducks.party",
 )
 
 INVIDIOUS_MIRRORS = (
     "https://inv.nadeko.net",
     "https://invidious.nerdvpn.de",
     "https://yewtu.be",
+)
+
+_INNERTUBE_CLIENTS = (
+    (
+        "ANDROID_VR",
+        "1.59.24",
+        "com.google.android.apps.youtube.vr.oculus/1.59.24 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+    ),
+    (
+        "IOS",
+        "19.29.1",
+        "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
+    ),
+    (
+        "ANDROID_MUSIC",
+        "6.42.52",
+        "com.google.android.apps.youtube.music/6.42.52 (Linux; U; Android 13; Pixel 7) gzip",
+    ),
 )
 
 
@@ -61,62 +80,74 @@ def _pick_best_audio_stream(candidates: list[dict]):
 
 
 def _resolve_via_innertube(video_id: str):
-    payload = json.dumps(
-        {
-            "videoId": video_id,
-            "context": {
-                "client": {
-                    "clientName": "ANDROID_VR",
-                    "clientVersion": "1.59.24",
-                    "hl": "en",
-                    "gl": "US",
-                }
-            },
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with safe_urlopen(req, timeout=4.5) as resp:
-            if getattr(resp, "status", 200) in (403, 429):
-                raise UpstreamRateLimitError(f"InnerTube audio HTTP {resp.status}")
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        if exc.code in (403, 429):
-            raise UpstreamRateLimitError(f"InnerTube audio HTTP {exc.code}") from exc
-        return None
-    except Exception as exc:
-        if is_upstream_rate_limit_error(exc):
-            raise UpstreamRateLimitError("InnerTube audio rate-limited") from exc
-        return None
-
-    status = data.get("playabilityStatus", {}).get("status")
-    if status != "OK":
-        reason = str(data.get("playabilityStatus", {}).get("reason") or "").lower()
-        if "sign in" in reason or "rate" in reason or "429" in reason:
-            raise UpstreamRateLimitError("InnerTube playback verification triggered")
-        return None
-
-    formats = data.get("streamingData", {}).get("adaptiveFormats", [])
-    candidates = []
-    for f in formats:
-        mime = str(f.get("mimeType", ""))
-        if not mime.startswith("audio/"):
-            continue
-        clen = f.get("contentLength")
-        candidates.append(
+    saw_rate_limit = False
+    for client_name, client_version, user_agent in _INNERTUBE_CLIENTS:
+        payload = json.dumps(
             {
-                "url": f.get("url", ""),
-                "mime_type": mime.split(";")[0] or "audio/mp4",
-                "bitrate": int(f.get("bitrate") or 0),
-                "content_length": int(clen) if clen and str(clen).isdigit() else None,
+                "videoId": video_id,
+                "context": {
+                    "client": {
+                        "clientName": client_name,
+                        "clientVersion": client_version,
+                        "hl": "en",
+                        "gl": "US",
+                    }
+                },
             }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": user_agent,
+            },
+            method="POST",
         )
-    return _pick_best_audio_stream(candidates)
+        try:
+            with safe_urlopen(req, timeout=4.5) as resp:
+                status_code = getattr(resp, "status", 200)
+                if status_code in (403, 429):
+                    saw_rate_limit = True
+                    continue
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 429):
+                saw_rate_limit = True
+            continue
+        except Exception as exc:
+            if is_upstream_rate_limit_error(exc):
+                saw_rate_limit = True
+            continue
+
+        status = data.get("playabilityStatus", {}).get("status")
+        if status != "OK":
+            reason = str(data.get("playabilityStatus", {}).get("reason") or "").lower()
+            if "sign in" in reason or "rate" in reason or "429" in reason:
+                saw_rate_limit = True
+            continue
+
+        formats = data.get("streamingData", {}).get("adaptiveFormats", [])
+        candidates = []
+        for f in formats:
+            mime = str(f.get("mimeType", ""))
+            if not mime.startswith("audio/"):
+                continue
+            clen = f.get("contentLength")
+            candidates.append(
+                {
+                    "url": f.get("url", ""),
+                    "mime_type": mime.split(";")[0] or "audio/mp4",
+                    "bitrate": int(f.get("bitrate") or 0),
+                    "content_length": int(clen) if clen and str(clen).isdigit() else None,
+                }
+            )
+        best = _pick_best_audio_stream(candidates)
+        if best:
+            return best
+    if saw_rate_limit:
+        raise UpstreamRateLimitError("InnerTube audio verification/rate-limit triggered")
+    return None
 
 
 def _resolve_via_ytdlp(video_id: str):

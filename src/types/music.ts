@@ -49,7 +49,8 @@ export type EqualizerPreset =
   | 'pop'
   | 'rock'
   | 'vocal'
-  | 'electronic';
+  | 'electronic'
+  | 'custom';
 
 export type CrossfadeSeconds = 0 | 2 | 4;
 
@@ -68,12 +69,37 @@ export interface AudioSettings {
   equalizer: EqualizerSettings;
 }
 
+export type AudioDspPath =
+  | 'web_audio'
+  | 'android_dsp'
+  | 'bypass_audio'
+  | 'youtube_iframe'
+  | 'idle';
+
+export interface AudioEngineRuntimeStatus {
+  dspPath: AudioDspPath;
+  contextState: 'running' | 'suspended' | 'closed' | 'interrupted' | 'unavailable';
+  isAndroidBridgeAvailable: boolean;
+}
+
+export interface LyricsCandidate {
+  id?: number;
+  syncedLines: LyricLine[];
+  plainText: string | null;
+  source: 'lrclib_synced' | 'lrclib_plain';
+  matchedTitle?: string;
+  matchedArtist?: string;
+  matchedDuration?: number;
+}
+
 export interface LyricsData {
   syncedLines: LyricLine[];
   plainText: string | null;
   source: 'lrclib_synced' | 'lrclib_plain' | 'none';
   matchedTitle?: string;
   matchedArtist?: string;
+  matchedDuration?: number;
+  candidates?: LyricsCandidate[];
 }
 
 export interface OfflineTrackMetadata {

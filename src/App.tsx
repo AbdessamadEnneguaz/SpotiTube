@@ -7,6 +7,7 @@ import { YouTubePlayerEmbed } from './components/YouTubePlayerEmbed';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SplashScreen } from './components/SplashScreen';
 import { ApkUpdateBanner } from './components/ApkUpdateBanner';
+import { ToastCenter } from './components/ToastCenter';
 import { HomePage } from './pages/HomePage';
 import {
   CURATED_TRACKS,
@@ -17,6 +18,7 @@ import {
 } from './data/curatedTracks';
 import {
   AppView,
+  AudioEngineRuntimeStatus,
   AudioSettings,
   LyricsData,
   OfflineTrackMetadata,
@@ -26,15 +28,27 @@ import {
 } from './types/music';
 import { searchYouTube } from './services/youtubeApi';
 import { fetchTrackLyrics } from './services/lyricsApi';
+import { selectBestLyricsCandidate } from './utils/lyricsSync';
 import { loadAudioSettings, saveAudioSettings } from './utils/audioSettings';
+import { useAlbumColor } from './utils/useAlbumColor';
+import {
+  ToastItem,
+  CreateToastInput,
+  createToastItem,
+  enqueueToast,
+  dismissToast,
+  dispatchSystemAlertNotification,
+} from './utils/notifications';
 import {
   OfflineStorageStats,
   clearAllOfflineTracks,
   deleteOfflineTrack,
+  downloadTrackToDevice,
   getOfflineStorageStats,
   listOfflineTracks,
   saveTrackOffline,
 } from './utils/offlineDb';
+import type { DownloadChoiceMode } from './components/DownloadChoiceModal';
 import {
   getNextIndex,
   getPreviousIndex,
@@ -88,6 +102,16 @@ import {
   saveDismissedApkVersion,
   shouldShowApkUpdateBanner
 } from './utils/apkUpdate';
+import {
+  buildDailyChartQuery,
+  filterDailyChartCandidates,
+  formatDailyChartDateLabel,
+  getCalendarDateKey,
+  getDailyFallbackRotation,
+  loadCachedDailyTop,
+  mergeDailyTopTracks,
+  saveCachedDailyTop
+} from './utils/dailyTopTracks';
 
 // Lazy-loaded pages (code-split chunks keep initial load light & fast on phones)
 const CountriesPage = lazy(() => import('./pages/CountriesPage'));
@@ -127,6 +151,11 @@ const AudioSettingsModal = lazy(() =>
 const LyricsView = lazy(() =>
   import('./components/LyricsView').then((m) => ({
     default: m.LyricsView
+  }))
+);
+const DownloadChoiceModal = lazy(() =>
+  import('./components/DownloadChoiceModal').then((m) => ({
+    default: m.DownloadChoiceModal
   }))
 );
 
@@ -224,7 +253,7 @@ export default function App() {
   const selectedPlaylistId = currentRoute.playlistId;
   const [libraryInitialTab, setLibraryInitialTab] = useState<'all' | 'offline'>('all');
 
-  const [selectedRegion, setSelectedRegion] = useState<string>('all');
+  const [selectedRegion, setSelectedRegion] = useState<string>('daily');
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<Track[]>(CURATED_TRACKS);
@@ -238,11 +267,29 @@ export default function App() {
     loadCachedTrackEntries()
   );
 
-  // Automatic Offline Detection
+  // Automatic Offline Detection & Interactive Toast Stack
   const isOnline = useOnlineStatus();
   const isOfflineMode = !isOnline;
   const wasOnlineRef = useRef(isOnline);
-  const [offlineNotice, setOfflineNotice] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const pushToast = useCallback((input: CreateToastInput) => {
+    const item = createToastItem(input);
+    setToasts((prev) => enqueueToast(prev, item, 3));
+    window.setTimeout(() => {
+      setToasts((prev) => dismissToast(prev, item.id));
+    }, 3600);
+  }, []);
+
+  const setOfflineNotice = useCallback(
+    (message: string) => {
+      pushToast({
+        title: message,
+        variant: 'info',
+      });
+    },
+    [pushToast]
+  );
 
   useEffect(() => {
     saveCachedTrackEntries(cachedTrackEntries);
@@ -251,18 +298,14 @@ export default function App() {
   useEffect(() => {
     if (wasOnlineRef.current === isOnline) return;
     wasOnlineRef.current = isOnline;
-    setOfflineNotice(
-      isOnline
-        ? 'Connection restored — live search & streaming active'
-        : `Offline mode — ${cachedTrackEntries.length} cached ${cachedTrackEntries.length === 1 ? 'track' : 'tracks'} ready`
-    );
-  }, [isOnline, cachedTrackEntries.length]);
-
-  useEffect(() => {
-    if (!offlineNotice) return;
-    const t = setTimeout(() => setOfflineNotice(null), 3500);
-    return () => clearTimeout(t);
-  }, [offlineNotice]);
+    pushToast({
+      title: isOnline ? 'Connection Restored' : 'Offline Mode Active',
+      subtitle: isOnline
+        ? 'Live search & high-res streaming ready'
+        : `${cachedTrackEntries.length} cached ${cachedTrackEntries.length === 1 ? 'track' : 'tracks'} available`,
+      variant: isOnline ? 'success' : 'warning',
+    });
+  }, [isOnline, cachedTrackEntries.length, pushToast]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -274,6 +317,112 @@ export default function App() {
   const frequentTracks = useMemo(() => {
     return getFrequentTracks(cachedTrackEntries, 5);
   }, [cachedTrackEntries]);
+
+  // Daily Top Charts (Auto-refreshes each calendar day with live hits & daily fallback)
+  const [dailyDateKey, setDailyDateKey] = useState<string>(() => getCalendarDateKey());
+  const [dailyTopTracks, setDailyTopTracks] = useState<Track[]>(() => {
+    const todayKey = getCalendarDateKey();
+    const cached = loadCachedDailyTop(todayKey);
+    if (cached && cached.tracks.length > 0) {
+      return cached.tracks;
+    }
+    return getDailyFallbackRotation(CURATED_TRACKS, todayKey, 12);
+  });
+  const [dailyTopSource, setDailyTopSource] = useState<'live' | 'daily_rotation'>(() => {
+    const todayKey = getCalendarDateKey();
+    const cached = loadCachedDailyTop(todayKey);
+    return cached?.source === 'live' ? 'live' : 'daily_rotation';
+  });
+  const [isRefreshingDailyTop, setIsRefreshingDailyTop] = useState(false);
+
+  const dailyDateLabel = useMemo(
+    () => formatDailyChartDateLabel(dailyDateKey),
+    [dailyDateKey]
+  );
+
+  // Detect midnight / date rollover if user leaves app open across days
+  useEffect(() => {
+    const syncCalendarDate = () => {
+      const nextKey = getCalendarDateKey();
+      setDailyDateKey((prev) => {
+        if (prev === nextKey) return prev;
+        const cached = loadCachedDailyTop(nextKey);
+        if (cached && cached.tracks.length > 0) {
+          setDailyTopTracks(cached.tracks);
+          setDailyTopSource(cached.source);
+        } else {
+          setDailyTopTracks(getDailyFallbackRotation(CURATED_TRACKS, nextKey, 12));
+          setDailyTopSource('daily_rotation');
+        }
+        return nextKey;
+      });
+    };
+
+    const interval = window.setInterval(syncCalendarDate, 15 * 60 * 1000);
+    window.addEventListener('visibilitychange', syncCalendarDate);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('visibilitychange', syncCalendarDate);
+    };
+  }, []);
+
+  const fetchAndUpdateDailyTop = useCallback(
+    async (dateKey: string, notifyOnDone = false) => {
+      if (isOfflineMode) return;
+      setIsRefreshingDailyTop(true);
+      try {
+        const query = buildDailyChartQuery(dateKey);
+        const res = await searchYouTube(query);
+        const liveSingles = filterDailyChartCandidates(res.tracks, 12);
+        const fallbackRotation = getDailyFallbackRotation(CURATED_TRACKS, dateKey, 12);
+        const nextTracks = mergeDailyTopTracks(liveSingles, fallbackRotation, 10, 12);
+        const nextSource = liveSingles.length >= 4 ? 'live' : 'daily_rotation';
+
+        setDailyTopTracks(nextTracks);
+        setDailyTopSource(nextSource);
+        saveCachedDailyTop({
+          dateKey,
+          updatedAt: Date.now(),
+          source: nextSource,
+          tracks: nextTracks,
+        });
+
+        if (notifyOnDone) {
+          pushToast({
+            title: "Today's Top Hits Updated",
+            subtitle: `${formatDailyChartDateLabel(dateKey)} · ${nextTracks.length} chart tracks`,
+            variant: 'success',
+          });
+        }
+      } catch {
+        // Keep daily rotation seamlessly without noise
+      } finally {
+        setIsRefreshingDailyTop(false);
+      }
+    },
+    [isOfflineMode, pushToast]
+  );
+
+  // Auto-fetch live daily top tracks once per calendar day when online
+  useEffect(() => {
+    if (isOfflineMode || dailyTopSource === 'live') return;
+    const cached = loadCachedDailyTop(dailyDateKey);
+    if (cached && cached.source === 'live' && cached.tracks.length > 0) {
+      setDailyTopTracks(cached.tracks);
+      setDailyTopSource('live');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void fetchAndUpdateDailyTop(dailyDateKey, false);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [dailyDateKey, dailyTopSource, isOfflineMode, fetchAndUpdateDailyTop]);
+
+  const handleRefreshDailyTop = useCallback(() => {
+    const todayKey = getCalendarDateKey();
+    setDailyDateKey(todayKey);
+    void fetchAndUpdateDailyTop(todayKey, true);
+  }, [fetchAndUpdateDailyTop]);
 
   // IndexedDB Offline Library State (real binary audio + cover blobs)
   const [offlineTracks, setOfflineTracks] = useState<OfflineTrackMetadata[]>([]);
@@ -331,17 +480,24 @@ export default function App() {
 
   // Audio Mastering Settings (EQ, Normalization, Crossfade) persisted in localStorage
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
+  const [audioRuntimeStatus, setAudioRuntimeStatus] = useState<AudioEngineRuntimeStatus>({
+    dspPath: 'idle',
+    contextState: 'unavailable',
+    isAndroidBridgeAvailable: androidApkEnv.isAndroidWrapper,
+  });
   useEffect(() => {
     saveAudioSettings(audioSettings);
   }, [audioSettings]);
 
-  // Live Synced Lyrics State (LRCLIB)
+  // Live Synced Lyrics State (LRCLIB + Auto-Sync Alignment)
   const [lyricsData, setLyricsData] = useState<LyricsData>({
     syncedLines: [],
     plainText: null,
     source: 'none',
   });
   const [isLyricsLoading, setIsLyricsLoading] = useState(false);
+  const [leadingSilenceSec, setLeadingSilenceSec] = useState<number | null>(null);
+  const refinedLyricsDurTrackRef = useRef<string>('');
 
   // Modals & Panels State
   const [isQueueOpen, setIsQueueOpen] = useState(false);
@@ -403,6 +559,7 @@ export default function App() {
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
   const [isShuffle, setIsShuffle] = useState(false);
   const [seekTarget, setSeekTarget] = useState<number | null>(null);
+  const albumPalette = useAlbumColor(currentTrack?.thumbnail, currentTrack?.youtubeId);
 
   // Queue & History
   const [queue, setQueue] = useState<Track[]>([]);
@@ -493,7 +650,13 @@ export default function App() {
     setCurrentRoute(transition.current);
   }, []);
 
+  const [downloadChoiceTrack, setDownloadChoiceTrack] = useState<Track | null>(null);
+  const [downloadChoiceMode, setDownloadChoiceMode] = useState<DownloadChoiceMode>(null);
+  const [downloadChoiceError, setDownloadChoiceError] = useState<string | null>(null);
+  const [deviceDownloadedIds, setDeviceDownloadedIds] = useState<Set<string>>(() => new Set());
+
   const hasOpenModalOrDrawer =
+    Boolean(downloadChoiceTrack) ||
     isAudioSettingsOpen ||
     isLyricsOpen ||
     isExpandedCoverOpen ||
@@ -518,7 +681,9 @@ export default function App() {
 
     const win = window as unknown as { __spotitubeBack?: () => void };
     win.__spotitubeBack = () => {
-      if (isAudioSettingsOpen) {
+      if (downloadChoiceTrack) {
+        setDownloadChoiceTrack(null);
+      } else if (isAudioSettingsOpen) {
         setIsAudioSettingsOpen(false);
       } else if (isLyricsOpen) {
         setIsLyricsOpen(false);
@@ -545,6 +710,7 @@ export default function App() {
   }, [
     canGoBack,
     hasOpenModalOrDrawer,
+    downloadChoiceTrack,
     isAudioSettingsOpen,
     isLyricsOpen,
     isExpandedCoverOpen,
@@ -643,10 +809,11 @@ export default function App() {
   }, [likedTrackIds]);
 
   const chartTracks = useMemo(() => {
+    if (selectedRegion === 'daily') return dailyTopTracks;
     if (selectedRegion === 'all') return CURATED_TRACKS;
     if (selectedRegion === 'global') return CURATED_TRACKS.slice(0, 12);
     return CURATED_TRACKS.filter((t) => t.region === selectedRegion || t.genre === selectedRegion);
-  }, [selectedRegion]);
+  }, [selectedRegion, dailyTopTracks]);
 
   const mainContentRef = useRef<HTMLElement>(null);
 
@@ -724,9 +891,17 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [searchQuery, isOfflineMode, cachedTracksList]);
 
-  // Fetch LRCLIB synced/plain lyrics whenever Lyrics panel opens or track changes
+  // Eagerly fetch LRCLIB synced lyrics whenever the active track changes
   useEffect(() => {
-    if (!isLyricsOpen || !currentTrack) return;
+    setLeadingSilenceSec(null);
+    refinedLyricsDurTrackRef.current = '';
+
+    if (!currentTrack) {
+      setLyricsData({ syncedLines: [], plainText: null, source: 'none' });
+      setIsLyricsLoading(false);
+      return;
+    }
+
     let cancelled = false;
     setIsLyricsLoading(true);
     fetchTrackLyrics(currentTrack)
@@ -746,7 +921,42 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isLyricsOpen, currentTrack?.youtubeId]);
+  }, [currentTrack?.youtubeId]);
+
+  // Automatically re-align lyrics to real player duration once audio/video metadata loads
+  useEffect(() => {
+    if (!currentTrack || !Number.isFinite(duration) || duration <= 15) return;
+
+    setLyricsData((prev) => selectBestLyricsCandidate(prev, duration));
+
+    const trackKey = `${currentTrack.youtubeId}:${Math.round(duration)}`;
+    const matchedDur = lyricsData.matchedDuration;
+    const needsDurationRefetch =
+      !isLyricsLoading &&
+      refinedLyricsDurTrackRef.current !== trackKey &&
+      ((matchedDur && Math.abs(matchedDur - duration) > 12) ||
+        (!matchedDur &&
+          currentTrack.durationSeconds > 15 &&
+          Math.abs(currentTrack.durationSeconds - duration) > 12));
+
+    if (!needsDurationRefetch) return;
+    refinedLyricsDurTrackRef.current = trackKey;
+
+    let cancelled = false;
+    fetchTrackLyrics(currentTrack, duration)
+      .then((res) => {
+        if (!cancelled && res.source !== 'none') {
+          setLyricsData(selectBestLyricsCandidate(res, duration));
+        }
+      })
+      .catch(() => {
+        // Keep previously resolved lyrics cleanly
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [duration, currentTrack?.youtubeId, lyricsData.matchedDuration, isLyricsLoading]);
 
   const handleCacheTrack = useCallback((track: Track) => {
     setCachedTrackEntries((prev) => {
@@ -758,14 +968,24 @@ export default function App() {
     setOfflineNotice(`Cached "${track.title}" for offline playback`);
   }, []);
 
+  const handleRequestDownloadOptions = useCallback((track: Track) => {
+    if (!track?.youtubeId) return;
+    setDownloadChoiceError(null);
+    setDownloadChoiceTrack(track);
+  }, []);
+
   const handleSaveTrackOffline = useCallback(
     async (track: Track) => {
       if (!track?.youtubeId) return;
       if (isOfflineMode) {
-        setOfflineNotice('Connect to the internet to download tracks for offline listening.');
+        const msg = 'Connect to the internet to download tracks for offline listening.';
+        setDownloadChoiceError(msg);
+        pushToast({ title: 'Offline Connection Required', subtitle: msg, variant: 'warning' });
         return;
       }
 
+      setDownloadChoiceError(null);
+      setDownloadChoiceMode('app');
       setDownloadProgressMap((prev) => ({ ...prev, [track.youtubeId]: 5 }));
       try {
         await saveTrackOffline(track, (pct) => {
@@ -778,11 +998,24 @@ export default function App() {
         });
         void syncTrackToServiceWorkerCache(track);
         await refreshOfflineLibrary();
-        setOfflineNotice(`Saved "${track.title}" to Offline Library`);
+        pushToast({
+          title: `Saved "${track.title}" Offline`,
+          subtitle: 'Ready to play inside App without internet',
+          variant: 'offline',
+          thumbnail: track.thumbnail,
+          actionLabel: 'Open Vault',
+          actionId: 'open_vault',
+        });
+        dispatchSystemAlertNotification(
+          'Saved Offline · Kiddwave',
+          `"${track.title}" by ${track.artist} is ready in your App Vault.`
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to save track offline.';
-        setOfflineNotice(msg);
+        setDownloadChoiceError(msg);
+        pushToast({ title: 'Offline Save Failed', subtitle: msg, variant: 'warning' });
       } finally {
+        setDownloadChoiceMode(null);
         setDownloadProgressMap((prev) => {
           const copy = { ...prev };
           delete copy[track.youtubeId];
@@ -790,16 +1023,66 @@ export default function App() {
         });
       }
     },
-    [isOfflineMode, refreshOfflineLibrary]
+    [isOfflineMode, pushToast, refreshOfflineLibrary]
+  );
+
+  const handleDownloadTrackToDevice = useCallback(
+    async (track: Track) => {
+      if (!track?.youtubeId) return;
+      if (isOfflineMode && !offlineSavedIds.has(track.youtubeId)) {
+        const msg = 'Connect to the internet to download tracks not yet saved in your App Vault.';
+        setDownloadChoiceError(msg);
+        pushToast({ title: 'Offline Connection Required', subtitle: msg, variant: 'warning' });
+        return;
+      }
+
+      setDownloadChoiceError(null);
+      setDownloadChoiceMode('device');
+      setDownloadProgressMap((prev) => ({ ...prev, [track.youtubeId]: 5 }));
+      try {
+        const saved = await downloadTrackToDevice(track, (pct) => {
+          setDownloadProgressMap((prev) => ({ ...prev, [track.youtubeId]: pct }));
+        });
+        setDeviceDownloadedIds((prev) => {
+          const next = new Set(prev);
+          next.add(track.youtubeId);
+          return next;
+        });
+        pushToast({
+          title: saved.target === 'android_downloads' ? 'Saved to Phone Storage' : 'Audio File Downloaded',
+          subtitle: saved.filename,
+          variant: 'offline',
+          thumbnail: track.thumbnail,
+        });
+        if (saved.target !== 'android_downloads') {
+          dispatchSystemAlertNotification(
+            'Downloaded · Kiddwave',
+            `"${saved.filename}" saved to your device.`
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to download audio file right now.';
+        setDownloadChoiceError(msg);
+        pushToast({ title: 'Device Download Failed', subtitle: msg, variant: 'warning' });
+      } finally {
+        setDownloadChoiceMode(null);
+        setDownloadProgressMap((prev) => {
+          const copy = { ...prev };
+          delete copy[track.youtubeId];
+          return copy;
+        });
+      }
+    },
+    [isOfflineMode, offlineSavedIds, pushToast]
   );
 
   const handleDeleteOfflineTrack = useCallback(
     async (youtubeId: string) => {
       await deleteOfflineTrack(youtubeId);
       await refreshOfflineLibrary();
-      setOfflineNotice('Removed track from Offline Library');
+      pushToast({ title: 'Removed from Offline Vault', variant: 'info' });
     },
-    [refreshOfflineLibrary]
+    [pushToast, refreshOfflineLibrary]
   );
 
   const handleClearAllOffline = useCallback(async () => {
@@ -1010,36 +1293,67 @@ export default function App() {
   }, [currentTime, queue, queueIndex, isShuffle, shuffledIndices, cachedYoutubeIds, isOfflineMode]);
 
   const lastSeekAtRef = useRef<number>(0);
+  const lastSeekTargetRef = useRef<number>(0);
 
   const handleSeek = useCallback((seconds: number) => {
     lastSeekAtRef.current = Date.now();
+    lastSeekTargetRef.current = seconds;
     lastTimeRef.current = seconds;
     shortcutStateRef.current.currentTime = seconds;
     setSeekTarget(seconds);
     setCurrentTime(seconds);
   }, []);
 
-  const handleToggleLike = useCallback((track: Track) => {
-    setLikedTrackIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(track.id)) {
-        next.delete(track.id);
-      } else {
-        next.add(track.id);
-      }
-      return next;
-    });
-  }, []);
+  const handleToggleLike = useCallback(
+    (track: Track) => {
+      const wasLiked = likedTrackIds.has(track.id);
+      setLikedTrackIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(track.id)) {
+          next.delete(track.id);
+        } else {
+          next.add(track.id);
+        }
+        return next;
+      });
+      pushToast({
+        title: wasLiked ? 'Removed from Favorites' : 'Saved to Favorites',
+        subtitle: `${track.title} · ${track.artist}`,
+        variant: 'favorite',
+        thumbnail: track.thumbnail,
+      });
+    },
+    [likedTrackIds, pushToast]
+  );
 
-  const handleAddToQueue = useCallback((track: Track) => {
-    setQueue((prev) => addToQueue(prev, track, false));
-  }, []);
+  const handleAddToQueue = useCallback(
+    (track: Track) => {
+      setQueue((prev) => addToQueue(prev, track, false));
+      pushToast({
+        title: 'Added to Queue',
+        subtitle: track.title,
+        variant: 'queue',
+        thumbnail: track.thumbnail,
+        actionLabel: 'Queue',
+        actionId: 'open_queue',
+      });
+    },
+    [pushToast]
+  );
 
   const handlePlayNext = useCallback(
     (track: Track) => {
       setQueue((prev) => addToQueue(prev, track, true, queueIndex));
+      pushToast({
+        title: 'Playing Next',
+        subtitle: track.title,
+        variant: 'queue',
+        thumbnail: track.thumbnail,
+        actionLabel: 'Queue',
+        actionId: 'open_queue',
+      });
     },
-    [queueIndex]
+    [queueIndex, pushToast]
   );
 
   const handleRemoveFromQueue = useCallback(
@@ -1058,33 +1372,50 @@ export default function App() {
 
   const handleClearUpcomingQueue = useCallback(() => {
     setQueue((prev) => prev.slice(0, queueIndex + 1));
-  }, [queueIndex]);
+    pushToast({ title: 'Upcoming queue cleared', variant: 'queue' });
+  }, [queueIndex, pushToast]);
 
   const handleCreatePlaylist = useCallback(
     (newPlaylist: Playlist) => {
       setCustomPlaylists((prev) => [...prev, newPlaylist]);
       navigateTo('playlist', newPlaylist.id);
+      pushToast({
+        title: `Created "${newPlaylist.name}"`,
+        subtitle: 'Playlist saved to Your Library',
+        variant: 'success',
+      });
     },
-    [navigateTo]
+    [navigateTo, pushToast]
   );
 
-  const handleAddToPlaylist = useCallback((playlistId: string, track: Track) => {
-    setCustomPlaylists((prev) =>
-      prev.map((pl) => {
-        if (pl.id === playlistId) {
-          const exists = pl.tracks.some(
-            (t) => t.id === track.id || t.youtubeId === track.youtubeId
-          );
-          if (exists) return pl;
-          return {
-            ...pl,
-            tracks: [...pl.tracks, track]
-          };
-        }
-        return pl;
-      })
-    );
-  }, []);
+  const handleAddToPlaylist = useCallback(
+    (playlistId: string, track: Track) => {
+      let targetName = 'Playlist';
+      setCustomPlaylists((prev) =>
+        prev.map((pl) => {
+          if (pl.id === playlistId) {
+            targetName = pl.name;
+            const exists = pl.tracks.some(
+              (t) => t.id === track.id || t.youtubeId === track.youtubeId
+            );
+            if (exists) return pl;
+            return {
+              ...pl,
+              tracks: [...pl.tracks, track]
+            };
+          }
+          return pl;
+        })
+      );
+      pushToast({
+        title: `Added to "${targetName}"`,
+        subtitle: track.title,
+        variant: 'success',
+        thumbnail: track.thumbnail,
+      });
+    },
+    [pushToast]
+  );
 
   const handlePlayerStateChange = useCallback(
     (state: 'playing' | 'paused' | 'ended' | 'buffering') => {
@@ -1143,15 +1474,16 @@ export default function App() {
   const lastTimeRef = useRef(0);
   const handleTimeUpdate = useCallback(
     (curr: number, dur: number) => {
-      if (Date.now() - lastSeekAtRef.current < 750) {
+      const msSinceSeek = Date.now() - lastSeekAtRef.current;
+      if (msSinceSeek < 320 && Math.abs(curr - lastSeekTargetRef.current) > 1.2) {
         if (dur > 0 && Math.abs(duration - dur) > 2) {
           setDuration(dur);
         }
         return;
       }
       if (
-        Math.abs(curr - lastTimeRef.current) >= 0.18 ||
-        Math.abs(curr - lastTimeRef.current) > 1.5
+        Math.abs(curr - lastTimeRef.current) >= 0.08 ||
+        Math.abs(curr - lastTimeRef.current) > 1.0
       ) {
         lastTimeRef.current = curr;
         setCurrentTime(curr);
@@ -1163,7 +1495,19 @@ export default function App() {
     [duration]
   );
 
-  const featuredHomeTracks = useMemo(() => CURATED_TRACKS.slice(0, 8), []);
+  const handleLeadingSilenceDetected = useCallback(
+    (youtubeId: string, silenceSec: number) => {
+      if (shortcutStateRef.current.currentTrack?.youtubeId === youtubeId) {
+        setLeadingSilenceSec(silenceSec);
+      }
+    },
+    []
+  );
+
+  const featuredHomeTracks = useMemo(
+    () => (dailyTopTracks.length >= 11 ? dailyTopTracks.slice(5, 11) : CURATED_TRACKS.slice(0, 8)),
+    [dailyTopTracks]
+  );
 
   const nextQueueTrack = useMemo(() => {
     if (sleepTimerMinutes === -1 || repeatMode === 'one') return null;
@@ -1297,8 +1641,13 @@ export default function App() {
           onOpenCreatePlaylist={() => setIsCreatePlaylistOpen(true)}
         />
 
-        {/* Central Content Viewport */}
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#09090b] md:bg-gradient-to-b md:from-[#26090d]/45 md:via-[#09090b] md:to-[#070607] md:border md:border-white/[0.06] md:rounded-xl overflow-hidden relative">
+        {/* Central Content Viewport with Living Album-Art Ambient Glow */}
+        <div
+          className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#09090b] md:border md:border-white/[0.06] md:rounded-xl overflow-hidden relative transition-colors duration-700"
+          style={{
+            backgroundImage: `radial-gradient(ellipse 92% 46% at 50% 0%, rgba(${albumPalette.rgbTuple}, ${currentTrack ? '0.32' : '0.18'}) 0%, rgba(9, 9, 11, 0) 74%)`,
+          }}
+        >
           {showApkUpdateBanner && apkUpdateManifest && androidApkEnv.installedVersion && (
             <ApkUpdateBanner
               manifest={apkUpdateManifest}
@@ -1315,6 +1664,9 @@ export default function App() {
               {currentView === 'home' && (
                 <HomePage
                   featuredTracks={featuredHomeTracks}
+                  dailyTopTracks={dailyTopTracks}
+                  dailyDateLabel={dailyDateLabel}
+                  isRefreshingDailyTop={isRefreshingDailyTop}
                   cachedTrackEntries={cachedTrackEntries}
                   offlineTracks={offlineTracks}
                   likedCount={likedTrackIds.size}
@@ -1324,8 +1676,14 @@ export default function App() {
                   isOfflineMode={isOfflineMode}
                   countriesCount={WORLD_COUNTRY_PRESETS.length}
                   onNavigatePage={handleNavigate}
+                  onOpenDailyChart={() => {
+                    setSelectedRegion('daily');
+                    navigateTo('charts');
+                  }}
+                  onRefreshDailyTop={handleRefreshDailyTop}
                   onOpenPlaylist={handleOpenPlaylist}
                   onOpenOfflineVault={handleOpenOfflineVault}
+                  onOpenAudioSettings={() => setIsAudioSettingsOpen(true)}
                   onSelectArtist={handleSelectRecentSearch}
                   onInspectTrack={handleInspectTrack}
                   onPlayToggleTrack={handlePlayToggleTrack}
@@ -1352,6 +1710,9 @@ export default function App() {
                     <ChartsPage
                       selectedRegion={selectedRegion}
                       onSelectRegion={setSelectedRegion}
+                      dailyDateLabel={dailyDateLabel}
+                      isRefreshingDailyTop={isRefreshingDailyTop}
+                      onRefreshDailyTop={handleRefreshDailyTop}
                       tracks={chartTracks}
                       currentTrack={currentTrack}
                       isPlaying={isPlaying}
@@ -1368,7 +1729,7 @@ export default function App() {
                       onPlayNext={handlePlayNext}
                       onAddToPlaylist={handleAddToPlaylist}
                       onCacheTrack={handleCacheTrack}
-                      onSaveOffline={handleSaveTrackOffline}
+                      onSaveOffline={handleRequestDownloadOptions}
                       onDeleteOffline={handleDeleteOfflineTrack}
                     />
                   )}
@@ -1392,7 +1753,7 @@ export default function App() {
                       onPlayNext={handlePlayNext}
                       onAddToPlaylist={handleAddToPlaylist}
                       onCacheTrack={handleCacheTrack}
-                      onSaveOffline={handleSaveTrackOffline}
+                      onSaveOffline={handleRequestDownloadOptions}
                       onDeleteOffline={handleDeleteOfflineTrack}
                     />
                   )}
@@ -1416,7 +1777,7 @@ export default function App() {
                       onPlayNext={handlePlayNext}
                       onAddToPlaylist={handleAddToPlaylist}
                       onCacheTrack={handleCacheTrack}
-                      onSaveOffline={handleSaveTrackOffline}
+                      onSaveOffline={handleRequestDownloadOptions}
                       onDeleteOffline={handleDeleteOfflineTrack}
                       onSavePlaylistOffline={handleSavePlaylistOffline}
                     />
@@ -1449,7 +1810,7 @@ export default function App() {
                       onPlayNext={handlePlayNext}
                       onAddToPlaylist={handleAddToPlaylist}
                       onCacheTrack={handleCacheTrack}
-                      onSaveOffline={handleSaveTrackOffline}
+                      onSaveOffline={handleRequestDownloadOptions}
                       onDeleteOffline={handleDeleteOfflineTrack}
                     />
                   )}
@@ -1528,6 +1889,7 @@ export default function App() {
             downloadProgress={currentTrack ? (downloadProgressMap[currentTrack.youtubeId] ?? null) : null}
             lyricsData={lyricsData}
             isLyricsLoading={isLyricsLoading}
+            detectedLeadingSilenceSec={leadingSilenceSec}
             onPlayPause={handlePlayPause}
             onNext={handleNext}
             onPrevious={handlePrevious}
@@ -1551,7 +1913,7 @@ export default function App() {
               }
               setIsQueueOpen(true);
             }}
-            onSaveOffline={handleSaveTrackOffline}
+            onSaveOffline={handleRequestDownloadOptions}
             onDeleteOffline={handleDeleteOfflineTrack}
           />
         </Suspense>
@@ -1568,6 +1930,7 @@ export default function App() {
             currentTime={currentTime}
             duration={duration}
             isPlaying={isPlaying}
+            detectedLeadingSilenceSec={leadingSilenceSec}
             onPlayPause={handlePlayPause}
             onSeek={handleSeek}
           />
@@ -1581,6 +1944,11 @@ export default function App() {
             onClose={() => setIsAudioSettingsOpen(false)}
             settings={audioSettings}
             onChange={setAudioSettings}
+            runtimeStatus={audioRuntimeStatus}
+            isPlaying={isPlaying}
+            onNotify={(title, subtitle) =>
+              pushToast({ title, subtitle, variant: 'eq' })
+            }
           />
         </Suspense>
       )}
@@ -1591,7 +1959,18 @@ export default function App() {
             isOpen={isSleepTimerOpen}
             onClose={() => setIsSleepTimerOpen(false)}
             activeTimerMinutes={sleepTimerMinutes}
-            onSetTimer={setSleepTimerMinutes}
+            onSetTimer={(mins) => {
+              setSleepTimerMinutes(mins);
+              pushToast({
+                title:
+                  mins === null
+                    ? 'Sleep Timer Off'
+                    : mins === -1
+                      ? 'Sleep After Current Track'
+                      : `Sleep Timer: ${mins} min`,
+                variant: 'info',
+              });
+            }}
           />
         </Suspense>
       )}
@@ -1624,6 +2003,8 @@ export default function App() {
         onCrossfadeNext={handleNext}
         onPrevious={handlePrevious}
         onSeek={handleSeek}
+        onLeadingSilenceDetected={handleLeadingSilenceDetected}
+        onEngineStatusChange={setAudioRuntimeStatus}
       />
 
       <PlayerBar
@@ -1641,6 +2022,7 @@ export default function App() {
         isQueueOpen={isQueueOpen}
         isLyricsOpen={isLyricsOpen}
         isEqCustomized={isEqCustomized}
+        accentRgb={albumPalette.rgbTuple}
         queueCount={queue.length > 0 ? Math.max(0, queue.length - queueIndex - 1) : 0}
         onPlayPause={handlePlayPause}
         onNext={handleNext}
@@ -1651,16 +2033,30 @@ export default function App() {
           if (val > 0 && isMuted) setIsMuted(false);
         }}
         onToggleMute={() => setIsMuted((prev) => !prev)}
-        onToggleShuffle={() => setIsShuffle((prev) => !prev)}
+        onToggleShuffle={() => {
+          const next = !isShuffle;
+          setIsShuffle(next);
+          pushToast({
+            title: next ? 'Shuffle Enabled' : 'Shuffle Off',
+            variant: 'info',
+          });
+        }}
         onToggleRepeat={() => {
-          setRepeatMode((prev) => {
-            if (prev === 'off') return 'all';
-            if (prev === 'all') return 'one';
-            return 'off';
+          const nextMode: RepeatMode =
+            repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
+          setRepeatMode(nextMode);
+          pushToast({
+            title:
+              nextMode === 'off'
+                ? 'Repeat Off'
+                : nextMode === 'all'
+                  ? 'Repeating Queue'
+                  : 'Repeating Current Track',
+            variant: 'info',
           });
         }}
         onToggleLike={(track) => handleToggleLike(track)}
-        onSaveOffline={handleSaveTrackOffline}
+        onSaveOffline={handleRequestDownloadOptions}
         onDeleteOffline={handleDeleteOfflineTrack}
         onToggleQueue={() => setIsQueueOpen((prev) => !prev)}
         onToggleLyrics={() => setIsLyricsOpen((prev) => !prev)}
@@ -1680,21 +2076,52 @@ export default function App() {
             isOpen={isBgPermissionOpen}
             onClose={() => setIsBgPermissionOpen(false)}
             onPermissionGranted={() => {
-              setOfflineNotice('All permissions allowed — background & offline mode ready');
+              pushToast({
+                title: 'Background & Alerts Enabled',
+                subtitle: 'Lock-screen controls and offline cache ready',
+                variant: 'success',
+              });
             }}
           />
         </Suspense>
       )}
 
-      {offlineNotice && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-40 md:bottom-28 left-1/2 -translate-x-1/2 z-50 rounded-xl bg-[#110E0F]/95 border border-[#EF2323]/45 px-4 py-2 text-xs font-semibold text-white shadow-2xl whitespace-nowrap max-w-[92vw] truncate"
-        >
-          {offlineNotice}
-        </div>
+      {downloadChoiceTrack && (
+        <Suspense fallback={null}>
+          <DownloadChoiceModal
+            track={downloadChoiceTrack}
+            isOpen={Boolean(downloadChoiceTrack)}
+            isSavedInApp={offlineSavedIds.has(downloadChoiceTrack.youtubeId)}
+            savedSizeBytes={
+              offlineTracks.find((t) => t.youtubeId === downloadChoiceTrack.youtubeId)?.sizeBytes ?? 0
+            }
+            activeMode={downloadChoiceMode}
+            progress={downloadProgressMap[downloadChoiceTrack.youtubeId] ?? null}
+            deviceSavedDone={deviceDownloadedIds.has(downloadChoiceTrack.youtubeId)}
+            errorMessage={downloadChoiceError}
+            onClose={() => {
+              if (!downloadChoiceMode) {
+                setDownloadChoiceTrack(null);
+                setDownloadChoiceError(null);
+              }
+            }}
+            onSaveToApp={handleSaveTrackOffline}
+            onSaveToDevice={handleDownloadTrackToDevice}
+            onRemoveFromApp={handleDeleteOfflineTrack}
+          />
+        </Suspense>
       )}
+
+      <ToastCenter
+        toasts={toasts}
+        onDismiss={(id) => setToasts((prev) => dismissToast(prev, id))}
+        onAction={(toast) => {
+          if (toast.actionId === 'open_queue') setIsQueueOpen(true);
+          else if (toast.actionId === 'open_vault') handleOpenOfflineVault();
+          else if (toast.actionId === 'open_eq') setIsAudioSettingsOpen(true);
+          else if (toast.actionId === 'open_lyrics') setIsLyricsOpen(true);
+        }}
+      />
 
       <OfflineIndicator cachedTrackCount={cachedTrackEntries.length} />
 

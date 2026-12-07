@@ -1,5 +1,5 @@
 {
-  "latestApkVersion": "1.2.3",
+  "latestApkVersion": "1.3.0",
   "apkDownloadUrl": "/Kiddwave.apk",
-  "releaseNotes": "Added interactive seekbar thumb in bottom player and lock-screen notification bar."
+  "releaseNotes": "Studio 5-Band Equalizer & Native Android DSP, Interactive Spectrum Visualizer, Toast Notifications & Colorized Media Controls."
 }

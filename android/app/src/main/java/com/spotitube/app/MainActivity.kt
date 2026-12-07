@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -33,8 +34,12 @@ import java.net.URL
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: BackgroundWebView
+    private val nativeAudioDsp = NativeAudioDsp()
+    private lateinit var nativeAudioDownloader: NativeAudioDownloader
     @Volatile
     private var loadedBundledFallback = false
+    @Volatile
+    private var isCurrentPageTrusted = false
     @Volatile
     private var canGoBackInSpa = false
 
@@ -94,6 +99,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        nativeAudioDownloader = NativeAudioDownloader(applicationContext)
         requestNotificationPermissionIfNeeded()
 
         ContextCompat.registerReceiver(
@@ -207,8 +213,22 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    val parsed = try { Uri.parse(url.orEmpty()) } catch (_: Exception) { null }
+                    isCurrentPageTrusted = isAllowedAppUri(parsed)
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    val parsed = try { Uri.parse(url.orEmpty()) } catch (_: Exception) { null }
+                    isCurrentPageTrusted = isAllowedAppUri(parsed)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    val parsed = try { Uri.parse(url.orEmpty()) } catch (_: Exception) { null }
+                    isCurrentPageTrusted = isAllowedAppUri(parsed)
                     view?.requestFocus()
                     if (!loadedBundledFallback && url != null && url != BUNDLED_APP_URL) {
                         if (
@@ -326,6 +346,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        nativeAudioDsp.release()
+        if (::nativeAudioDownloader.isInitialized) {
+            nativeAudioDownloader.releaseAll()
+        }
         try {
             unregisterReceiver(mediaCommandReceiver)
         } catch (_: Exception) {
@@ -348,14 +372,164 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun handleBridgeAudioSettings(settingsJson: String) {
+        if (settingsJson.isBlank() || settingsJson.length > 1024) return
+        val presetLabel = try {
+            JSONObject(settingsJson).optString("preset", "").trim().take(40)
+        } catch (_: Exception) {
+            ""
+        }
+        runOnUiThread {
+            val activeUri = try { Uri.parse(webView.url.orEmpty()) } catch (_: Exception) { null }
+            if (!isAllowedAppUri(activeUri)) return@runOnUiThread
+            nativeAudioDsp.applySettingsJson(settingsJson)
+            val eqIntent = Intent(this@MainActivity, BackgroundAudioService::class.java).apply {
+                action = BackgroundAudioService.ACTION_UPDATE_EQ_LABEL
+                putExtra(BackgroundAudioService.EXTRA_EQ_LABEL, presetLabel)
+            }
+            try {
+                startService(eqIntent)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun handleBridgeLocalNotification(title: String, body: String) {
+        val safeTitle = title.replace(Regex("[\\u0000-\\u001F\\u007F]"), "").trim().take(100)
+        val safeBody = body.replace(Regex("[\\u0000-\\u001F\\u007F]"), "").trim().take(180)
+        if (safeTitle.isEmpty()) return
+        runOnUiThread {
+            val activeUri = try { Uri.parse(webView.url.orEmpty()) } catch (_: Exception) { null }
+            if (!isAllowedAppUri(activeUri)) return@runOnUiThread
+            val alertIntent = Intent(this@MainActivity, BackgroundAudioService::class.java).apply {
+                action = BackgroundAudioService.ACTION_SHOW_ALERT
+                putExtra(BackgroundAudioService.EXTRA_ALERT_TITLE, safeTitle)
+                putExtra(BackgroundAudioService.EXTRA_ALERT_BODY, safeBody)
+            }
+            try {
+                startService(alertIntent)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     inner class KiddwaveBridge {
         @JavascriptInterface
         fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun applyAudioSettings(settingsJson: String) {
+            handleBridgeAudioSettings(settingsJson)
+        }
+
+        @JavascriptInterface
+        fun showLocalNotification(title: String, body: String) {
+            handleBridgeLocalNotification(title, body)
+        }
+
+        @JavascriptInterface
+        fun setPlayingState(playing: Boolean, title: String, artist: String) {
+            spotiTubeDelegate.setPlayingState(playing, title, artist)
+        }
+
+        @JavascriptInterface
+        fun updateMediaState(
+            hasTrack: Boolean,
+            playing: Boolean,
+            title: String,
+            artist: String,
+            artworkUrl: String,
+            durationMs: Long,
+            positionMs: Long
+        ) {
+            spotiTubeDelegate.updateMediaState(
+                hasTrack,
+                playing,
+                title,
+                artist,
+                artworkUrl,
+                durationMs,
+                positionMs
+            )
+        }
+
+        @JavascriptInterface
+        fun updatePlaybackPosition(durationMs: Long, positionMs: Long, playing: Boolean) {
+            spotiTubeDelegate.updatePlaybackPosition(durationMs, positionMs, playing)
+        }
+
+        @JavascriptInterface
+        fun setCanGoBack(canGoBack: Boolean) {
+            spotiTubeDelegate.setCanGoBack(canGoBack)
+        }
+
+        @JavascriptInterface
+        fun showKeyboard() {
+            spotiTubeDelegate.showKeyboard()
+        }
+
+        @JavascriptInterface
+        fun beginDeviceDownload(transferId: String, fileName: String, mimeType: String): Boolean {
+            return spotiTubeDelegate.beginDeviceDownload(transferId, fileName, mimeType)
+        }
+
+        @JavascriptInterface
+        fun beginDeviceDownload(
+            transferId: String,
+            fileName: String,
+            mimeType: String,
+            title: String,
+            artist: String
+        ): Boolean {
+            return spotiTubeDelegate.beginDeviceDownload(transferId, fileName, mimeType, title, artist)
+        }
+
+        @JavascriptInterface
+        fun appendDeviceDownloadChunk(transferId: String, base64Chunk: String): Boolean {
+            return spotiTubeDelegate.appendDeviceDownloadChunk(transferId, base64Chunk)
+        }
+
+        @JavascriptInterface
+        fun finishDeviceDownload(transferId: String): Boolean {
+            return spotiTubeDelegate.finishDeviceDownload(transferId)
+        }
+
+        @JavascriptInterface
+        fun cancelDeviceDownload(transferId: String) {
+            spotiTubeDelegate.cancelDeviceDownload(transferId)
+        }
+
+        @JavascriptInterface
+        fun fetchAudioBytesStart(videoId: String): String {
+            return spotiTubeDelegate.fetchAudioBytesStart(videoId)
+        }
+
+        @JavascriptInterface
+        fun readAudioBytesChunk(transferId: String, chunkIndex: Int): String {
+            return spotiTubeDelegate.readAudioBytesChunk(transferId, chunkIndex)
+        }
+
+        @JavascriptInterface
+        fun releaseAudioTransfer(transferId: String) {
+            spotiTubeDelegate.releaseAudioTransfer(transferId)
+        }
     }
+
+    private val spotiTubeDelegate = SpotiTubeBridge()
 
     inner class SpotiTubeBridge {
         @JavascriptInterface
         fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun applyAudioSettings(settingsJson: String) {
+            handleBridgeAudioSettings(settingsJson)
+        }
+
+        @JavascriptInterface
+        fun showLocalNotification(title: String, body: String) {
+            handleBridgeLocalNotification(title, body)
+        }
 
         @JavascriptInterface
         fun setPlayingState(playing: Boolean, title: String, artist: String) {
@@ -447,6 +621,62 @@ class MainActivity : AppCompatActivity() {
                 imm?.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT)
                 WindowCompat.getInsetsController(window, webView).show(WindowInsetsCompat.Type.ime())
             }
+        }
+
+        @JavascriptInterface
+        fun beginDeviceDownload(transferId: String, fileName: String, mimeType: String): Boolean {
+            if (!isCurrentPageTrusted || !::nativeAudioDownloader.isInitialized) return false
+            return nativeAudioDownloader.beginDeviceDownload(transferId, fileName, mimeType)
+        }
+
+        @JavascriptInterface
+        fun beginDeviceDownload(
+            transferId: String,
+            fileName: String,
+            mimeType: String,
+            @Suppress("UNUSED_PARAMETER") title: String,
+            @Suppress("UNUSED_PARAMETER") artist: String
+        ): Boolean {
+            if (!isCurrentPageTrusted || !::nativeAudioDownloader.isInitialized) return false
+            return nativeAudioDownloader.beginDeviceDownload(transferId, fileName, mimeType)
+        }
+
+        @JavascriptInterface
+        fun appendDeviceDownloadChunk(transferId: String, base64Chunk: String): Boolean {
+            if (!isCurrentPageTrusted || !::nativeAudioDownloader.isInitialized) return false
+            return nativeAudioDownloader.appendDeviceDownloadChunk(transferId, base64Chunk)
+        }
+
+        @JavascriptInterface
+        fun finishDeviceDownload(transferId: String): Boolean {
+            if (!isCurrentPageTrusted || !::nativeAudioDownloader.isInitialized) return false
+            return nativeAudioDownloader.finishDeviceDownload(transferId)
+        }
+
+        @JavascriptInterface
+        fun cancelDeviceDownload(transferId: String) {
+            if (!isCurrentPageTrusted || !::nativeAudioDownloader.isInitialized) return
+            nativeAudioDownloader.cancelDeviceDownload(transferId)
+        }
+
+        @JavascriptInterface
+        fun fetchAudioBytesStart(videoId: String): String {
+            if (!isCurrentPageTrusted || !::nativeAudioDownloader.isInitialized) {
+                return "{\"ok\":false}"
+            }
+            return nativeAudioDownloader.fetchAudioBytesStart(videoId)
+        }
+
+        @JavascriptInterface
+        fun readAudioBytesChunk(transferId: String, chunkIndex: Int): String {
+            if (!isCurrentPageTrusted || !::nativeAudioDownloader.isInitialized) return ""
+            return nativeAudioDownloader.readAudioBytesChunk(transferId, chunkIndex)
+        }
+
+        @JavascriptInterface
+        fun releaseAudioTransfer(transferId: String) {
+            if (!isCurrentPageTrusted || !::nativeAudioDownloader.isInitialized) return
+            nativeAudioDownloader.releaseAudioTransfer(transferId)
         }
     }
 }

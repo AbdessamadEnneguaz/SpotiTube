@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   extractAudioFromPipedPayload,
   extractAudioFromInvidiousPayload,
+  extractAudioCandidatesFromInvidiousPayload,
   selectBestAudioCandidate,
   isSafeHttpsStreamUrl
 } from './clientAudioResolver';
@@ -69,4 +70,20 @@ test('extractAudioFromPipedPayload falls back to muxed non-videoOnly MP4 when au
   const fallback = extractAudioFromPipedPayload(payload);
   assert.ok(fallback);
   assert.equal(fallback.url, 'https://cdn.example.com/muxed.mp4');
+});
+
+test('extractAudioCandidatesFromInvidiousPayload prioritizes proxied local=true endpoint over googlevideo', () => {
+  const payload = {
+    adaptiveFormats: [
+      { url: 'https://rr1---sn.googlevideo.com/videoplayback?a=1', type: 'audio/mp4', bitrate: '256000' }
+    ]
+  };
+  const candidates = extractAudioCandidatesFromInvidiousPayload(
+    payload,
+    undefined,
+    'https://inv.nadeko.net',
+    'tvTRZJ-4EyI'
+  );
+  assert.equal(candidates.length, 2);
+  assert.ok(candidates[0].url.startsWith('https://inv.nadeko.net/latest_version'));
 });

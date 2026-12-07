@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { loadYouTubeIFrameAPI } from '../services/youtubeApi';
 import { YTPlayerInstance } from '../types/youtube';
-import { AudioSettings, RepeatMode, Track } from '../types/music';
+import { AudioDspPath, AudioEngineRuntimeStatus, AudioSettings, RepeatMode, Track } from '../types/music';
 import {
   buildMediaMetadataInit,
   parseMediaBridgeCommand,
@@ -16,6 +16,7 @@ import {
 } from '../utils/backgroundPermission';
 import { buildSignedAudioUrl, createSignedHeaders } from '../utils/requestSignature';
 import { canRouteThroughWebAudio, sharedAudioEngine } from '../utils/audioEngine';
+import { serializeAudioBridgePayload } from '../utils/audioSettings';
 import {
   computeCrossfadeGains,
   isSignatureFresh,
@@ -42,6 +43,8 @@ interface YouTubePlayerEmbedProps {
   onCrossfadeNext?: () => void;
   onPrevious?: () => void;
   onSeek?: (seconds: number) => void;
+  onLeadingSilenceDetected?: (youtubeId: string, silenceSec: number) => void;
+  onEngineStatusChange?: (status: AudioEngineRuntimeStatus) => void;
 }
 
 type EngineMode = 'native_audio' | 'youtube_iframe';
@@ -83,6 +86,8 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
   onCrossfadeNext,
   onPrevious,
   onSeek,
+  onLeadingSilenceDetected,
+  onEngineStatusChange,
 }) => {
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const deckARef = useRef<HTMLAudioElement | null>(null);
@@ -108,6 +113,8 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
   const onCrossfadeNextRef = useRef(onCrossfadeNext);
   const onPreviousRef = useRef(onPrevious);
   const onSeekRef = useRef(onSeek);
+  const onLeadingSilenceDetectedRef = useRef(onLeadingSilenceDetected);
+  const onEngineStatusChangeRef = useRef(onEngineStatusChange);
 
   const isCreatingRef = useRef<boolean>(false);
   const lastHiddenAtRef = useRef<number>(-1);
@@ -123,6 +130,11 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
   const preparedDeckRef = useRef<PreparedDeckEntry | null>(null);
   const crossfadeRef = useRef<ActiveCrossfade | null>(null);
   const skipNextTrackLoadIdRef = useRef<string | null>(null);
+  const onsetTrackerRef = useRef<{ trackId: string; sawEarlySilence: boolean; resolved: boolean }>({
+    trackId: '',
+    sawEarlySilence: false,
+    resolved: false,
+  });
 
   const [isPlayerReady, setIsPlayerReady] = useState(false);
   const [engineMode, setEngineMode] = useState<EngineMode>('youtube_iframe');
@@ -164,9 +176,64 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
     repeatModeRef.current = repeatMode;
   }, [repeatMode]);
 
+  const syncRuntimeAudioStatusAndAndroidBridge = (modeOverride?: EngineMode) => {
+    const mode = modeOverride ?? engineModeRef.current;
+    const activeEl = getActiveNativeAudioEl();
+    const webAudioActive =
+      mode === 'native_audio' &&
+      !isBypassActiveRef.current &&
+      sharedAudioEngine.getIsWebAudioActive(activeEl);
+
+    const win =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            KiddwaveAndroid?: { applyAudioSettings?: (json: string) => void };
+            SpotiTubeAndroid?: { applyAudioSettings?: (json: string) => void };
+          })
+        : null;
+    const androidDspBridge = win?.KiddwaveAndroid?.applyAudioSettings
+      ? win.KiddwaveAndroid
+      : win?.SpotiTubeAndroid?.applyAudioSettings
+        ? win.SpotiTubeAndroid
+        : null;
+
+    const isAndroidBridgeAvailable = Boolean(androidDspBridge);
+    // Inside Android APK, let native hardware DSP process any audio path not already shaped by Web Audio
+    const enableAndroidNativeDsp = isAndroidBridgeAvailable && !webAudioActive;
+    if (androidDspBridge?.applyAudioSettings) {
+      try {
+        androidDspBridge.applyAudioSettings(
+          serializeAudioBridgePayload(audioSettingsRef.current, enableAndroidNativeDsp)
+        );
+      } catch {
+        // Ignore bridge call error cleanly
+      }
+    }
+
+    let dspPath: AudioDspPath = 'idle';
+    if (!currentTrackRef.current) {
+      dspPath = isAndroidBridgeAvailable ? 'android_dsp' : 'idle';
+    } else if (webAudioActive) {
+      dspPath = 'web_audio';
+    } else if (isAndroidBridgeAvailable) {
+      dspPath = 'android_dsp';
+    } else if (mode === 'native_audio' && isBypassActiveRef.current) {
+      dspPath = 'bypass_audio';
+    } else {
+      dspPath = 'youtube_iframe';
+    }
+
+    onEngineStatusChangeRef.current?.({
+      dspPath,
+      contextState: sharedAudioEngine.getContextState(),
+      isAndroidBridgeAvailable,
+    });
+  };
+
   useEffect(() => {
     audioSettingsRef.current = audioSettings;
     sharedAudioEngine.applySettings(audioSettings);
+    syncRuntimeAudioStatusAndAndroidBridge();
   }, [audioSettings]);
 
   useEffect(() => {
@@ -187,6 +254,8 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
     onCrossfadeNextRef.current = onCrossfadeNext;
     onPreviousRef.current = onPrevious;
     onSeekRef.current = onSeek;
+    onLeadingSilenceDetectedRef.current = onLeadingSilenceDetected;
+    onEngineStatusChangeRef.current = onEngineStatusChange;
   }, [
     onTimeUpdate,
     onPlayerStateChange,
@@ -196,11 +265,14 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
     onCrossfadeNext,
     onPrevious,
     onSeek,
+    onLeadingSilenceDetected,
+    onEngineStatusChange,
   ]);
 
   const setActiveEngine = (mode: EngineMode) => {
     engineModeRef.current = mode;
     setEngineMode(mode);
+    syncRuntimeAudioStatusAndAndroidBridge(mode);
   };
 
   // Cleanup any created Blob URLs when unmounting completely
@@ -763,6 +835,40 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       if (cur > 0 || dur > 0) {
         onTimeUpdateRef.current(cur, dur);
 
+        // Automatic leading digital silence onset detection for same-origin / Web Audio tracks
+        const activeId = currentTrackRef.current?.youtubeId;
+        if (
+          activeId &&
+          isPlayingRef.current &&
+          engineModeRef.current === 'native_audio' &&
+          !isBypassActiveRef.current
+        ) {
+          const tracker = onsetTrackerRef.current;
+          if (tracker.trackId !== activeId) {
+            onsetTrackerRef.current = {
+              trackId: activeId,
+              sawEarlySilence: false,
+              resolved: false,
+            };
+          } else if (!tracker.resolved) {
+            if (cur > 20) {
+              tracker.resolved = true;
+            } else {
+              const rms = sharedAudioEngine.getOutputRms();
+              if (rms !== null) {
+                if (cur < 0.7 && rms < 0.0018) {
+                  tracker.sawEarlySilence = true;
+                } else if (rms >= 0.003) {
+                  tracker.resolved = true;
+                  const detectedSilence =
+                    tracker.sawEarlySilence && cur >= 0.45 ? Math.round(cur * 100) / 100 : 0;
+                  onLeadingSilenceDetectedRef.current?.(activeId, detectedSilence);
+                }
+              }
+            }
+          }
+        }
+
         // 1. Background Next-Track Pre-fetch at 75% or <=20s remaining
         const candidateNext = nextTrackRef.current;
         if (
@@ -863,7 +969,7 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
           }
         }
       }
-    }, 150);
+    }, 80);
 
     return () => {
       cancelled = true;
@@ -1108,8 +1214,13 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
   useEffect(() => {
     if (!currentTrack) return;
 
-    // Clear prefetch state for newly playing track
+    // Clear prefetch & onset detection state for newly playing track
     prefetchedForIdRef.current = null;
+    onsetTrackerRef.current = {
+      trackId: currentTrack.youtubeId,
+      sawEarlySilence: false,
+      resolved: false,
+    };
 
     // If this track was just started cleanly via crossfade, preserve its active crossfading deck!
     if (skipNextTrackLoadIdRef.current === currentTrack.youtubeId) {
@@ -1446,7 +1557,40 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       engineModeRef.current === 'native_audio' &&
       currentTrackRef.current
     ) {
+      const failedSrc = el?.getAttribute('src') || '';
       const resumeSec = el?.currentTime || 0;
+      const isExternalHttps =
+        failedSrc.startsWith('https://') &&
+        !failedSrc.startsWith(window.location.origin);
+
+      // If Web Audio CORS deck rejected a mirror, try untainted bypass <audio> before YouTube IFrame
+      if (
+        !isBypassActiveRef.current &&
+        isExternalHttps &&
+        bypassAudioRef.current &&
+        el !== bypassAudioRef.current
+      ) {
+        const bypass = bypassAudioRef.current;
+        isBypassActiveRef.current = true;
+        bypass.preload = 'auto';
+        bypass.src = failedSrc;
+        try {
+          if (resumeSec > 0.4) bypass.currentTime = resumeSec;
+        } catch {
+          // ignore
+        }
+        setDeckOutputLevel(bypass, 1);
+        syncRuntimeAudioStatusAndAndroidBridge('native_audio');
+        if (isPlayingRef.current) {
+          bypass.play().catch(() => {
+            if (currentTrackRef.current) {
+              startOrLoadYouTubeIFrame(currentTrackRef.current, resumeSec);
+            }
+          });
+        }
+        return;
+      }
+
       if (typeof navigator === 'undefined' || navigator.onLine !== false) {
         startOrLoadYouTubeIFrame(currentTrackRef.current, resumeSec);
       }
@@ -1455,9 +1599,10 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
 
   return (
     <>
-      {/* Dual Web-Audio Mastering Decks (for same-origin /api/audio & IndexedDB blob: offline tracks) */}
+      {/* Dual Web-Audio Mastering Decks (for /api/audio, IndexedDB blob:, and CORS-enabled CDN mirrors) */}
       <audio
         ref={deckARef}
+        crossOrigin="anonymous"
         preload="auto"
         playsInline
         onPlay={() => handleAudioElPlay(deckARef.current)}
@@ -1467,6 +1612,7 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       />
       <audio
         ref={deckBRef}
+        crossOrigin="anonymous"
         preload="auto"
         playsInline
         onPlay={() => handleAudioElPlay(deckBRef.current)}

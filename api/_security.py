@@ -316,6 +316,7 @@ ALLOWED_MIRROR_AUDIO_HOSTS = frozenset(
         "pipedapi.kavin.rocks",
         "pipedapi.adminforge.de",
         "api.piped.private.coffee",
+        "pipedapi.ducks.party",
         "inv.nadeko.net",
         "invidious.nerdvpn.de",
         "yewtu.be",
@@ -346,7 +347,7 @@ def is_safe_upstream_audio_url(url: str | None) -> bool:
         return True
     return bool(
         PIPED_PROXY_HOST_RE.match(host)
-        and host.endswith((".kavin.rocks", ".adminforge.de", ".private.coffee"))
+        and host.endswith((".kavin.rocks", ".adminforge.de", ".private.coffee", ".ducks.party"))
     )
 
 

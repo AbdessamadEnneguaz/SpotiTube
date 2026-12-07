@@ -36,6 +36,7 @@ class BackgroundAudioService : Service() {
     private var currentTitle: String = "Kiddwave"
     private var currentArtist: String = "Global Soundstage"
     private var currentArtworkUrl: String = ""
+    private var currentEqLabel: String = ""
     private var currentDurationMs: Long = 0L
     private var currentPositionMs: Long = 0L
     private var isCurrentlyPlaying: Boolean = false
@@ -157,6 +158,19 @@ class BackgroundAudioService : Service() {
                 }
                 syncMediaSessionPlaybackState()
                 return START_STICKY
+            }
+            ACTION_UPDATE_EQ_LABEL -> {
+                currentEqLabel = intent.getStringExtra(EXTRA_EQ_LABEL).orEmpty().trim()
+                if (hasActiveTrack) {
+                    syncMediaSessionAndNotification()
+                }
+                return if (hasActiveTrack) START_STICKY else START_NOT_STICKY
+            }
+            ACTION_SHOW_ALERT -> {
+                val alertTitle = intent.getStringExtra(EXTRA_ALERT_TITLE).orEmpty().ifBlank { "Kiddwave" }
+                val alertBody = intent.getStringExtra(EXTRA_ALERT_BODY).orEmpty()
+                showAlertNotification(alertTitle, alertBody)
+                return if (hasActiveTrack) START_STICKY else START_NOT_STICKY
             }
         }
 
@@ -328,12 +342,20 @@ class BackgroundAudioService : Service() {
         }
         val toggleLabel = if (isCurrentlyPlaying) "Pause" else "Play"
 
+        val subTextLabel = if (currentEqLabel.isNotBlank() && !currentEqLabel.equals("flat", ignoreCase = true)) {
+            "Kiddwave · ${currentEqLabel.replace('_', ' ').replaceFirstChar { it.uppercase() }} EQ"
+        } else {
+            "Kiddwave"
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_kiddwave_notif)
             .setLargeIcon(artwork)
+            .setColor(0xFFEF4444.toInt())
+            .setColorized(true)
             .setContentTitle(currentTitle)
             .setContentText(currentArtist)
-            .setSubText("Kiddwave")
+            .setSubText(subTextLabel)
             .setContentIntent(contentPendingIntent)
             .setDeleteIntent(stopPendingIntent)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -351,6 +373,29 @@ class BackgroundAudioService : Service() {
                     .setShowActionsInCompactView(0, 1, 2)
             )
             .build()
+    }
+
+    private fun showAlertNotification(title: String, body: String) {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            this,
+            21,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, ALERTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_kiddwave_notif)
+            .setColor(0xFFEF4444.toInt())
+            .setContentTitle(title)
+            .setContentText(body.ifBlank { "Open Kiddwave to view details" })
+            .setContentIntent(contentPendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.notify(ALERT_NOTIFICATION_ID, notification)
     }
 
     private fun serviceActionIntent(action: String, requestCode: Int): PendingIntent {
@@ -418,6 +463,7 @@ class BackgroundAudioService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Music Player Controls",
@@ -429,8 +475,18 @@ class BackgroundAudioService : Service() {
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-            val nm = getSystemService(NotificationManager::class.java)
             nm?.createNotificationChannel(channel)
+
+            val alertsChannel = NotificationChannel(
+                ALERTS_CHANNEL_ID,
+                "Downloads & Player Alerts",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Offline downloads, audio engine updates & sleep timer alerts"
+                enableVibration(false)
+                setShowBadge(true)
+            }
+            nm?.createNotificationChannel(alertsChannel)
         }
     }
 
@@ -445,9 +501,13 @@ class BackgroundAudioService : Service() {
 
     companion object {
         const val CHANNEL_ID = "spotitube_media_bar_v2"
+        const val ALERTS_CHANNEL_ID = "kiddwave_alerts_v1"
         const val NOTIFICATION_ID = 1001
+        const val ALERT_NOTIFICATION_ID = 1002
         const val ACTION_START_OR_UPDATE = "com.spotitube.app.ACTION_START_OR_UPDATE"
         const val ACTION_UPDATE_POSITION = "com.spotitube.app.ACTION_UPDATE_POSITION"
+        const val ACTION_UPDATE_EQ_LABEL = "com.spotitube.app.ACTION_UPDATE_EQ_LABEL"
+        const val ACTION_SHOW_ALERT = "com.spotitube.app.ACTION_SHOW_ALERT"
         const val ACTION_TOGGLE_PLAY_PAUSE = "com.spotitube.app.ACTION_TOGGLE_PLAY_PAUSE"
         const val ACTION_NEXT = "com.spotitube.app.ACTION_NEXT"
         const val ACTION_PREVIOUS = "com.spotitube.app.ACTION_PREVIOUS"
@@ -461,5 +521,8 @@ class BackgroundAudioService : Service() {
         const val EXTRA_ARTWORK_URL = "extra_artwork_url"
         const val EXTRA_DURATION_MS = "extra_duration_ms"
         const val EXTRA_POSITION_MS = "extra_position_ms"
+        const val EXTRA_EQ_LABEL = "extra_eq_label"
+        const val EXTRA_ALERT_TITLE = "extra_alert_title"
+        const val EXTRA_ALERT_BODY = "extra_alert_body"
     }
 }

@@ -1,11 +1,14 @@
 import React from 'react';
-import { BarChart3, Clock } from 'lucide-react';
+import { BarChart3, Clock, RotateCw } from 'lucide-react';
 import { Track, Playlist } from '../types/music';
 import { TrackRow } from '../components/TrackRow';
 
 interface ChartsPageProps {
   selectedRegion: string;
   onSelectRegion: (region: string) => void;
+  dailyDateLabel?: string;
+  isRefreshingDailyTop?: boolean;
+  onRefreshDailyTop?: () => void;
   tracks: Track[];
   currentTrack: Track | null;
   isPlaying: boolean;
@@ -27,6 +30,7 @@ interface ChartsPageProps {
 }
 
 const REGIONS = [
+  { id: 'daily', label: "Today's Top" },
   { id: 'all', label: 'All Regions' },
   { id: 'americas', label: 'Americas' },
   { id: 'europe', label: 'Europe' },
@@ -38,6 +42,9 @@ const REGIONS = [
 export const ChartsPage: React.FC<ChartsPageProps> = ({
   selectedRegion,
   onSelectRegion,
+  dailyDateLabel = 'Today',
+  isRefreshingDailyTop = false,
+  onRefreshDailyTop,
   tracks,
   currentTrack,
   isPlaying,
@@ -63,19 +70,38 @@ export const ChartsPage: React.FC<ChartsPageProps> = ({
         <div>
           <div className="text-xs font-semibold text-[#FF443A] flex items-center gap-1.5 mb-1">
             <BarChart3 className="w-3.5 h-3.5" />
-            <span>Global Charts</span>
+            <span>
+              {selectedRegion === 'daily'
+                ? `Daily Chart · Updated ${dailyDateLabel}`
+                : 'Global Charts'}
+            </span>
           </div>
           <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-            {selectedRegion === 'all'
-              ? 'All Regional Charts'
-              : selectedRegion === 'global'
-                ? 'World Top 12'
-                : `${selectedRegion.charAt(0).toUpperCase()}${selectedRegion.slice(1)} Selection`}
+            {selectedRegion === 'daily'
+              ? "Today's Top Hits"
+              : selectedRegion === 'all'
+                ? 'All Regional Charts'
+                : selectedRegion === 'global'
+                  ? 'World Top 12'
+                  : `${selectedRegion.charAt(0).toUpperCase()}${selectedRegion.slice(1)} Selection`}
           </h1>
         </div>
-        <span className="text-xs font-mono tabular-nums text-[#A39E9F]">
-          {tracks.length} tracks
-        </span>
+        <div className="flex items-center gap-2.5">
+          {selectedRegion === 'daily' && onRefreshDailyTop && !isOfflineMode && (
+            <button
+              type="button"
+              onClick={onRefreshDailyTop}
+              disabled={isRefreshingDailyTop}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <RotateCw className={`w-3.5 h-3.5 ${isRefreshingDailyTop ? 'animate-spin text-[#EF4444]' : ''}`} />
+              <span>{isRefreshingDailyTop ? 'Refreshing' : 'Refresh'}</span>
+            </button>
+          )}
+          <span className="text-xs font-mono tabular-nums text-[#A39E9F]">
+            {tracks.length} tracks
+          </span>
+        </div>
       </div>
 
       {/* Region Selector Tabs inside Charts Page */}

@@ -34,6 +34,8 @@ import {
   getCuratedArtistProfile
 } from '../utils/artistProfile';
 import { findActiveLyricIndex } from '../utils/lrcParser';
+import { computeAutoSyncOffset } from '../utils/lyricsSync';
+import { useSyncedPlaybackTime } from '../utils/useSyncedPlaybackTime';
 import { useAlbumColor } from '../utils/useAlbumColor';
 import { CoverImage } from './CoverImage';
 
@@ -52,6 +54,7 @@ interface ExpandedCoverModalProps {
   downloadProgress?: number | null;
   lyricsData: LyricsData;
   isLyricsLoading?: boolean;
+  detectedLeadingSilenceSec?: number | null;
   onPlayPause: () => void;
   onNext: () => void;
   onPrevious: () => void;
@@ -90,6 +93,7 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
   downloadProgress = null,
   lyricsData,
   isLyricsLoading = false,
+  detectedLeadingSilenceSec = null,
   onPlayPause,
   onNext,
   onPrevious,
@@ -184,7 +188,27 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
   }, [track, catalog]);
 
   const syncedLines = lyricsData?.syncedLines || [];
-  const activeLyricIndex = findActiveLyricIndex(syncedLines, currentTime);
+  const previewDuration = duration > 0 ? duration : track?.durationSeconds || 0;
+  const autoSyncOffset = useMemo(
+    () =>
+      computeAutoSyncOffset({
+        actualDurationSec: previewDuration,
+        matchedDurationSec: lyricsData?.matchedDuration,
+        lines: syncedLines,
+        detectedLeadingSilenceSec,
+      }),
+    [previewDuration, lyricsData?.matchedDuration, syncedLines, detectedLeadingSilenceSec]
+  );
+  const smoothPreviewTime = useSyncedPlaybackTime(
+    currentTime,
+    isPlaying,
+    isSeeking,
+    track?.youtubeId
+  );
+  const activeLyricIndex = findActiveLyricIndex(
+    syncedLines,
+    Math.max(0, smoothPreviewTime + autoSyncOffset)
+  );
   const previewSyncedLines = useMemo(() => {
     if (syncedLines.length === 0) return [];
     const startIdx = activeLyricIndex >= 0 ? activeLyricIndex : 0;
@@ -313,19 +337,17 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (isSavedOffline) {
-                    onDeleteOffline(track.youtubeId);
-                  } else if (downloadProgress === null) {
+                  if (downloadProgress === null) {
                     onSaveOffline(track);
                   }
                 }}
-                aria-label={isSavedOffline ? 'Remove offline download' : 'Download offline'}
+                aria-label={isSavedOffline ? 'Download options (saved in App)' : 'Download track to App or Phone'}
                 title={
                   typeof downloadProgress === 'number' && downloadProgress < 100
                     ? `Downloading ${downloadProgress}%`
                     : isSavedOffline
-                      ? 'Downloaded offline'
-                      : 'Save offline'
+                      ? 'Saved in App (tap to save to Phone or remove)'
+                      : 'Save in App or Phone'
                 }
                 className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 border ${
                   isSavedOffline
@@ -546,7 +568,7 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
                       <button
                         type="button"
                         key={`${line.time}-${i}`}
-                        onClick={() => onSeek(line.time)}
+                        onClick={() => onSeek(Math.max(0, line.time - autoSyncOffset))}
                         className={`block w-full text-left font-sans text-base sm:text-lg font-extrabold leading-snug tracking-tight transition-opacity cursor-pointer ${
                           isActivePreview
                             ? 'text-white opacity-100'

@@ -1,5 +1,11 @@
 import { AudioSettings } from '../types/music';
-import { EQ_BANDS } from './audioSettings';
+import { computeAutoHeadroomGain, EQ_BANDS } from './audioSettings';
+
+const CORS_ENABLED_STREAM_HOSTS = [
+  'api.piped.private.coffee',
+  'pipedapi.kavin.rocks',
+  'pipedapi.adminforge.de',
+];
 
 export function canRouteThroughWebAudio(
   srcUrl: string | null | undefined,
@@ -10,13 +16,17 @@ export function canRouteThroughWebAudio(
   if (!trimmed) return false;
   if (trimmed.startsWith('blob:') || trimmed.startsWith('data:')) return true;
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
-  if (currentOrigin) {
-    try {
-      const parsed = new URL(trimmed, currentOrigin);
-      return parsed.origin === currentOrigin;
-    } catch {
-      return false;
+  try {
+    const parsed = new URL(trimmed, currentOrigin || 'https://kiddwave.vercel.app');
+    if (currentOrigin && parsed.origin === currentOrigin) return true;
+    if (parsed.protocol === 'https:') {
+      const host = parsed.hostname.toLowerCase();
+      if (CORS_ENABLED_STREAM_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
+        return true;
+      }
     }
+  } catch {
+    return false;
   }
   return false;
 }
@@ -29,15 +39,23 @@ interface AttachedDeck {
 
 /**
  * Manages the Web Audio API mastering pipeline for Kiddwave:
- * 5-band Equalizer (BiquadFilterNode) -> Loudness Normalization (DynamicsCompressorNode + makeup gain)
- * -> Master GainNode -> AudioContext destination.
+ * Source -> Deck Gain -> Loudness Normalization (DynamicsCompressorNode + makeup gain)
+ * -> Auto-Headroom Trim -> 5-Band Equalizer -> Safety Limiter -> Analyser -> Master Gain -> Destination.
+ *
+ * Putting Loudness Normalization BEFORE the 5-band Equalizer prevents the compressor
+ * from squashing intentional Bass Boost / EQ curve shaping!
  */
 export class KiddwaveAudioEngine {
   private ctx: AudioContext | null = null;
   private eqNodes: BiquadFilterNode[] = [];
   private compressorNode: DynamicsCompressorNode | null = null;
   private makeupGainNode: GainNode | null = null;
+  private headroomGainNode: GainNode | null = null;
+  private limiterNode: DynamicsCompressorNode | null = null;
   private eqInputNode: GainNode | null = null;
+  private analyserNode: AnalyserNode | null = null;
+  private timeAnalyserData: Uint8Array<ArrayBuffer> | null = null;
+  private freqAnalyserData: Uint8Array<ArrayBuffer> | null = null;
   private masterGainNode: GainNode | null = null;
   private decks = new WeakMap<HTMLAudioElement, AttachedDeck>();
   private currentSettings: AudioSettings | null = null;
@@ -60,44 +78,68 @@ export class KiddwaveAudioEngine {
       const inputGain = ctx.createGain();
       inputGain.gain.value = 1;
 
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -19;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 3.5;
+      compressor.attack.value = 0.008;
+      compressor.release.value = 0.24;
+
+      const makeupGain = ctx.createGain();
+      makeupGain.gain.value = 1.24;
+
+      const headroomGain = ctx.createGain();
+      headroomGain.gain.value = 1.0;
+
       const bands: BiquadFilterNode[] = EQ_BANDS.map((def) => {
         const filter = ctx.createBiquadFilter();
         filter.type = def.filterType;
-        filter.frequency.value = def.frequency;
+        filter.frequency.value = def.acousticFrequency;
         filter.Q.value = def.q;
         filter.gain.value = 0;
         return filter;
       });
 
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -18;
-      compressor.knee.value = 18;
-      compressor.ratio.value = 4;
-      compressor.attack.value = 0.005;
-      compressor.release.value = 0.22;
+      // Fast transparent peak limiter after EQ so strong bass boosts never digitally clip
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -1.2;
+      limiter.knee.value = 3;
+      limiter.ratio.value = 14;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.09;
 
-      const makeupGain = ctx.createGain();
-      makeupGain.gain.value = 1.28;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.78;
 
       const masterGain = ctx.createGain();
       masterGain.gain.value = 1;
 
-      // Chain: eqInput -> band0 -> ... -> band4 -> compressor -> makeupGain -> masterGain -> destination
-      let prev: AudioNode = inputGain;
+      // Chain: input -> compressor -> makeupGain -> headroomGain -> band0..4 -> limiter -> analyser -> masterGain -> destination
+      inputGain.connect(compressor);
+      compressor.connect(makeupGain);
+      makeupGain.connect(headroomGain);
+
+      let prev: AudioNode = headroomGain;
       for (const band of bands) {
         prev.connect(band);
         prev = band;
       }
-      prev.connect(compressor);
-      compressor.connect(makeupGain);
-      makeupGain.connect(masterGain);
+      prev.connect(limiter);
+      limiter.connect(analyser);
+      analyser.connect(masterGain);
       masterGain.connect(ctx.destination);
 
       this.ctx = ctx;
       this.eqInputNode = inputGain;
-      this.eqNodes = bands;
       this.compressorNode = compressor;
       this.makeupGainNode = makeupGain;
+      this.headroomGainNode = headroomGain;
+      this.eqNodes = bands;
+      this.limiterNode = limiter;
+      this.analyserNode = analyser;
+      this.timeAnalyserData = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+      this.freqAnalyserData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
       this.masterGainNode = masterGain;
 
       if (this.currentSettings) {
@@ -135,10 +177,30 @@ export class KiddwaveAudioEngine {
     }
   }
 
+  public async ensureInitializedAndResume(): Promise<boolean> {
+    if (!this.ensureGraph() || !this.ctx) return false;
+    if (this.ctx.state === 'suspended') {
+      try {
+        await this.ctx.resume();
+      } catch {
+        return false;
+      }
+    }
+    return this.ctx.state === 'running';
+  }
+
   public resume(): void {
+    if (!this.ctx) {
+      this.ensureGraph();
+    }
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+  }
+
+  public getContextState(): 'running' | 'suspended' | 'closed' | 'interrupted' | 'unavailable' {
+    if (this.isWebAudioBroken || !this.ctx) return 'unavailable';
+    return this.ctx.state as 'running' | 'suspended' | 'closed' | 'interrupted';
   }
 
   public setDeckGain(element: HTMLAudioElement | null, gainValue: number): boolean {
@@ -172,17 +234,26 @@ export class KiddwaveAudioEngine {
       }
     });
 
+    if (this.headroomGainNode) {
+      const targetHeadroom = computeAutoHeadroomGain(settings.equalizer);
+      try {
+        this.headroomGainNode.gain.setTargetAtTime(targetHeadroom, now, 0.03);
+      } catch {
+        this.headroomGainNode.gain.value = targetHeadroom;
+      }
+    }
+
     if (this.compressorNode && this.makeupGainNode) {
       if (settings.normalizationEnabled) {
         try {
-          this.compressorNode.threshold.setTargetAtTime(-18, now, 0.03);
+          this.compressorNode.threshold.setTargetAtTime(-19, now, 0.03);
           this.compressorNode.knee.setTargetAtTime(18, now, 0.03);
-          this.compressorNode.ratio.setTargetAtTime(4, now, 0.03);
-          this.makeupGainNode.gain.setTargetAtTime(1.28, now, 0.03);
+          this.compressorNode.ratio.setTargetAtTime(3.5, now, 0.03);
+          this.makeupGainNode.gain.setTargetAtTime(1.24, now, 0.03);
         } catch {
-          this.compressorNode.threshold.value = -18;
-          this.compressorNode.ratio.value = 4;
-          this.makeupGainNode.gain.value = 1.28;
+          this.compressorNode.threshold.value = -19;
+          this.compressorNode.ratio.value = 3.5;
+          this.makeupGainNode.gain.value = 1.24;
         }
       } else {
         // Transparent bypass: 1:1 ratio and 0 dB threshold leave signal untouched
@@ -200,9 +271,105 @@ export class KiddwaveAudioEngine {
     }
   }
 
+  /**
+   * Plays a brief rich harmonic synth chord directly through the full mastering pipeline
+   * (compressor -> EQ -> limiter -> analyser -> speakers) so users can audition
+   * Bass Boost / Pop / Rock / Vocal presets immediately at any time.
+   */
+  public async playEqTestChord(): Promise<boolean> {
+    const ready = await this.ensureInitializedAndResume();
+    if (!ready || !this.ctx || !this.eqInputNode) return false;
+    if (this.currentSettings) {
+      this.applySettings(this.currentSettings);
+    }
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const bus = ctx.createGain();
+    bus.gain.setValueAtTime(0.001, now);
+    bus.gain.exponentialRampToValueAtTime(0.28, now + 0.05);
+    bus.gain.exponentialRampToValueAtTime(0.18, now + 0.45);
+    bus.gain.exponentialRampToValueAtTime(0.0008, now + 0.95);
+    bus.connect(this.eqInputNode);
+
+    const freqs = [65.41, 130.81, 246.94, 392.0, 987.77, 3951.07];
+    freqs.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const oscGain = ctx.createGain();
+      osc.type = idx <= 1 ? 'triangle' : idx <= 3 ? 'sawtooth' : 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      const weight = idx === 0 ? 0.45 : idx === 1 ? 0.35 : idx <= 3 ? 0.14 : 0.08;
+      oscGain.gain.setValueAtTime(weight, now);
+      osc.connect(oscGain);
+      oscGain.connect(bus);
+      osc.start(now);
+      osc.stop(now + 0.98);
+      if (idx === freqs.length - 1) {
+        osc.onended = () => {
+          try {
+            bus.disconnect();
+          } catch {
+            // ignore
+          }
+        };
+      }
+    });
+
+    return true;
+  }
+
   public getIsWebAudioActive(element: HTMLAudioElement | null): boolean {
     if (!element || this.isWebAudioBroken) return false;
     return this.decks.has(element);
+  }
+
+  public getOutputRms(): number | null {
+    if (!this.analyserNode || !this.timeAnalyserData || !this.ctx || this.ctx.state !== 'running') {
+      return null;
+    }
+    try {
+      this.analyserNode.getByteTimeDomainData(this.timeAnalyserData);
+      let sumSq = 0;
+      const len = this.timeAnalyserData.length;
+      for (let i = 0; i < len; i += 1) {
+        const norm = (this.timeAnalyserData[i] - 128) / 128;
+        sumSq += norm * norm;
+      }
+      return Math.sqrt(sumSq / len);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Returns logarithmically spaced frequency spectrum amplitudes in [0..1] for UI visualization.
+   */
+  public getFrequencySpectrum(barCount = 24): number[] | null {
+    if (!this.analyserNode || !this.freqAnalyserData || !this.ctx || this.ctx.state !== 'running') {
+      return null;
+    }
+    try {
+      this.analyserNode.getByteFrequencyData(this.freqAnalyserData);
+      const binCount = this.freqAnalyserData.length;
+      const result: number[] = [];
+      for (let i = 0; i < barCount; i += 1) {
+        const startRatio = Math.pow(i / barCount, 1.45);
+        const endRatio = Math.pow((i + 1) / barCount, 1.45);
+        const startBin = Math.min(binCount - 1, Math.floor(startRatio * (binCount * 0.78)));
+        const endBin = Math.min(
+          binCount,
+          Math.max(startBin + 1, Math.ceil(endRatio * (binCount * 0.78)))
+        );
+        let peak = 0;
+        for (let b = startBin; b < endBin; b += 1) {
+          if (this.freqAnalyserData[b] > peak) peak = this.freqAnalyserData[b];
+        }
+        result.push(Math.min(1, peak / 255));
+      }
+      return result;
+    } catch {
+      return null;
+    }
   }
 
   public dispose(): void {
@@ -213,7 +380,12 @@ export class KiddwaveAudioEngine {
     this.eqNodes = [];
     this.compressorNode = null;
     this.makeupGainNode = null;
+    this.headroomGainNode = null;
+    this.limiterNode = null;
     this.eqInputNode = null;
+    this.analyserNode = null;
+    this.timeAnalyserData = null;
+    this.freqAnalyserData = null;
     this.masterGainNode = null;
   }
 }

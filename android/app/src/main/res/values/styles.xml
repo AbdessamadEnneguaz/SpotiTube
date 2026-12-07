@@ -1,7 +1,11 @@
 <resources>
     <style name="Theme.Kiddwave" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="android:statusBarColor">#070607</item>
-        <item name="android:navigationBarColor">#070607</item>
-        <item name="android:windowBackground">#070607</item>
+        <item name="colorPrimary">@color/kiddwave_crimson</item>
+        <item name="colorPrimaryDark">@color/kiddwave_obsidian</item>
+        <item name="colorAccent">@color/kiddwave_crimson</item>
+        <item name="android:statusBarColor">@color/kiddwave_obsidian</item>
+        <item name="android:navigationBarColor">@color/kiddwave_obsidian</item>
+        <item name="android:windowBackground">@color/kiddwave_obsidian</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>
