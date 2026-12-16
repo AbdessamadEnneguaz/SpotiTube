@@ -201,13 +201,7 @@ function selectBestFromInnerTubeData(
     const anyMuxed = progressiveFormats.filter(
       (f: any) => typeof f?.mimeType === 'string' && isAllowedStreamHost(f?.url)
     );
-    const adaptiveMp4 = adaptiveFormats.filter(
-      (f: any) =>
-        typeof f?.mimeType === 'string' &&
-        f.mimeType.includes('video/mp4') &&
-        isAllowedStreamHost(f?.url)
-    );
-    const pool = muxedMp4.length > 0 ? muxedMp4 : anyMuxed.length > 0 ? anyMuxed : adaptiveMp4;
+    const pool = muxedMp4.length > 0 ? muxedMp4 : anyMuxed;
     if (pool.length === 0) return null;
     pool.sort((a: any, b: any) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
     const best = pool[0];
@@ -259,9 +253,9 @@ async function fetchAudioStreamFromInnerTube(
   videoId: string,
   format: AudioStreamFormat = 'audio'
 ): Promise<CachedAudioStream | null> {
-  let sawRateLimit = false;
-  for (const cfg of INNERTUBE_AUDIO_CLIENTS) {
-    try {
+  let sawHttpRateLimit = false;
+  const results = await Promise.allSettled(
+    INNERTUBE_AUDIO_CLIENTS.map(async (cfg): Promise<CachedAudioStream | null> => {
       const context: Record<string, unknown> = {
         client: {
           clientName: cfg.clientName,
@@ -285,30 +279,29 @@ async function fetchAudioStreamFromInnerTube(
           videoId,
           context,
         }),
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(3000),
       });
 
       if (res.status === 429 || res.status === 403) {
-        sawRateLimit = true;
-        continue;
+        sawHttpRateLimit = true;
+        return null;
       }
-      if (!res.ok) continue;
+      if (!res.ok) return null;
       const data = await res.json();
       if (data?.playabilityStatus?.status !== 'OK') {
-        const reason = String(data?.playabilityStatus?.reason || '').toLowerCase();
-        if (reason.includes('sign in') || reason.includes('429') || reason.includes('rate')) {
-          sawRateLimit = true;
-        }
-        continue;
+        return null;
       }
 
-      const picked = selectBestFromInnerTubeData(data, format);
-      if (picked) return picked;
-    } catch {
-      // try next client
+      return selectBestFromInnerTubeData(data, format);
+    })
+  );
+
+  for (const res of results) {
+    if (res.status === 'fulfilled' && res.value) {
+      return res.value;
     }
   }
-  if (sawRateLimit) throw new AudioRateLimitError('InnerTube verification triggered');
+  if (sawHttpRateLimit) throw new AudioRateLimitError('InnerTube verification triggered');
   return null;
 }
 
@@ -505,9 +498,11 @@ export async function resolveAudioStreamWithStatus(
     }
 
     if (!stream) {
-      const [pipedRes, invRes] = await Promise.allSettled([
+      const fallbackPromise = hints ? resolveFallbackAudioStream(hints) : Promise.resolve(null);
+      const [pipedRes, invRes, fallbackRes] = await Promise.allSettled([
         fetchAudioStreamFromPiped(videoId, format),
         fetchAudioStreamFromInvidious(videoId, format),
+        fallbackPromise,
       ]);
       if (pipedRes.status === 'fulfilled' && pipedRes.value) {
         stream = pipedRes.value;
@@ -520,20 +515,17 @@ export async function resolveAudioStreamWithStatus(
         if (invRes.status === 'rejected' && invRes.reason instanceof AudioRateLimitError) {
           sawRateLimit = true;
         }
-      }
-    }
-
-    if (!stream && hints) {
-      const fallback = await resolveFallbackAudioStream(hints);
-      if (fallback) {
-        stream = {
-          url: fallback.url,
-          mimeType: fallback.mimeType,
-          contentLength: fallback.contentLength,
-          expiresAt: fallback.expiresAt,
-          kind: fallback.kind,
-          source: fallback.source,
-        };
+        if (fallbackRes.status === 'fulfilled' && fallbackRes.value) {
+          const fallback = fallbackRes.value;
+          stream = {
+            url: fallback.url,
+            mimeType: fallback.mimeType,
+            contentLength: fallback.contentLength,
+            expiresAt: fallback.expiresAt,
+            kind: fallback.kind,
+            source: fallback.source,
+          };
+        }
       }
     }
 

@@ -123,6 +123,59 @@ export function isSearchRateLimited(clientIp: string): boolean {
   return false;
 }
 
+const audioRateLimits = new Map<string, RateLimitRecord>();
+const MAX_AUDIO_REQUESTS_PER_IP = 240;
+const AUDIO_COOLDOWN_MS = 10 * 1000;
+let globalAudioWindowResetAt = Date.now() + RATE_LIMIT_WINDOW_MS;
+let globalAudioRequestCount = 0;
+const MAX_GLOBAL_AUDIO_REQUESTS_PER_MIN = 1500;
+
+export function isAudioRateLimited(clientIp: string): boolean {
+  const now = Date.now();
+
+  if (now > globalAudioWindowResetAt) {
+    globalAudioWindowResetAt = now + RATE_LIMIT_WINDOW_MS;
+    globalAudioRequestCount = 1;
+  } else {
+    globalAudioRequestCount += 1;
+    if (globalAudioRequestCount > MAX_GLOBAL_AUDIO_REQUESTS_PER_MIN) {
+      return true;
+    }
+  }
+
+  const normalizedIp = (clientIp || 'unknown').slice(0, 64);
+  const record = audioRateLimits.get(normalizedIp);
+
+  if (record?.blockedUntil && now < record.blockedUntil) {
+    return true;
+  }
+
+  if (!record || now > record.resetAt) {
+    if (audioRateLimits.size >= MAX_TRACKED_IPS) {
+      for (const [ip, rec] of audioRateLimits.entries()) {
+        if (now > rec.resetAt && (!rec.blockedUntil || now > rec.blockedUntil)) {
+          audioRateLimits.delete(ip);
+        }
+      }
+      while (audioRateLimits.size >= MAX_TRACKED_IPS) {
+        const oldestKey = audioRateLimits.keys().next().value;
+        if (oldestKey === undefined) break;
+        audioRateLimits.delete(oldestKey);
+      }
+    }
+    audioRateLimits.set(normalizedIp, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return false;
+  }
+
+  if (record.count >= MAX_AUDIO_REQUESTS_PER_IP) {
+    record.blockedUntil = now + AUDIO_COOLDOWN_MS;
+    return true;
+  }
+
+  record.count += 1;
+  return false;
+}
+
 // In-Memory Search Result Cache + In-Flight Deduplication (stops Cache Stampede / DoS)
 interface CachedSearchResult {
   items: SearchResultItem[];

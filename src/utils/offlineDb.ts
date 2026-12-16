@@ -132,7 +132,7 @@ async function probeBackendAudioWithRetry(
       const sigHeaders = await createSignedHeaders('/api/audio', youtubeId);
       const probeRes = await fetch(`/api/audio?${query.toString()}`, {
         headers: sigHeaders,
-        signal: AbortSignal.timeout(14000),
+        signal: AbortSignal.timeout(20000),
       });
       if (probeRes.ok) {
         const json = (await probeRes.json()) as {
@@ -142,6 +142,11 @@ async function probeBackendAudioWithRetry(
         };
         if (json?.available) return { available: true, mimeType: json.mimeType };
         if (!json?.rateLimited) return { available: false };
+      } else if (probeRes.status === 429 && attempt === 0) {
+        const retrySec = Number.parseInt(probeRes.headers.get('retry-after') || '2', 10);
+        const waitMs = Number.isFinite(retrySec) && retrySec > 0 ? Math.min(5000, retrySec * 1000) : 2000;
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
       } else if (probeRes.status !== 503 && probeRes.status !== 502) {
         return null;
       }
@@ -157,20 +162,22 @@ async function probeBackendAudioWithRetry(
 
 async function fetchBackendAttachmentBlob(
   track: Track,
-  format: 'mp3' | 'mp4' = 'mp3',
+  format: 'audio' | 'mp3' | 'mp4' = 'mp3',
   onProgress?: (percent: number) => void
 ): Promise<{ blob: Blob; mimeType: string } | null> {
   try {
-    const defaultMime = format === 'mp4' ? 'video/mp4' : 'audio/mpeg';
-    const filename = buildSafeAudioFilename(track.title, track.artist, defaultMime);
+    const defaultMime =
+      format === 'mp4' ? 'video/mp4' : format === 'mp3' ? 'audio/mpeg' : 'audio/mp4';
+    const rawFilename = buildSafeAudioFilename(track.title, track.artist, defaultMime);
+    const compactFilename = rawFilename.replace(/[^\x20-\x7e]/g, '').trim().slice(0, 64);
     const url = await buildSignedAudioUrl(track.youtubeId, Date.now(), {
       download: '1',
       format,
-      filename,
+      ...(compactFilename ? { filename: compactFilename } : {}),
       ...buildTrackHintParams(track),
     });
     onProgress?.(20);
-    const res = await fetch(url, { signal: AbortSignal.timeout(40000) });
+    const res = await fetch(url, { signal: AbortSignal.timeout(55000) });
     if (!res.ok) return null;
     const blob = await res.blob();
     if (!blob || blob.size < 1024) return null;
@@ -219,6 +226,12 @@ async function fetchBackendCompleteAudioBlob(
           if (attemptRes.ok || attemptRes.status === 206) {
             res = attemptRes;
             break;
+          }
+          if (attemptRes.status === 429 && retry === 0) {
+            const retrySec = Number.parseInt(attemptRes.headers.get('retry-after') || '2', 10);
+            const waitMs = Number.isFinite(retrySec) && retrySec > 0 ? Math.min(5000, retrySec * 1000) : 2000;
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
           }
           if (attemptRes.status !== 502 && attemptRes.status !== 503) {
             break;
@@ -466,6 +479,7 @@ export async function obtainTrackAudioBlob(
   }
   if (!downloaded) {
     downloaded =
+      (format === 'audio' ? await fetchBackendAttachmentBlob(track, 'audio', onProgress) : null) ||
       (await fetchBackendCompleteAudioBlob(track, onProgress, format)) ||
       (await fetchMirrorCompleteAudioBlob(track.youtubeId, onProgress, format)) ||
       (hasAndroidNativeFetchBridge()
