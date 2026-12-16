@@ -119,6 +119,10 @@ function ensureKeepAliveUrl(): string | null {
   return keepAliveUrl;
 }
 
+export function isKeepAliveAudioUrl(url: string | null | undefined): boolean {
+  return Boolean(url && keepAliveUrl && url === keepAliveUrl);
+}
+
 function getKeepAliveAudio(): HTMLAudioElement | null {
   if (typeof Audio === 'undefined') return null;
   if (!keepAliveAudio) {

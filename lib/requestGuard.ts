@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { isSafeGoogleVideoUrl } from './youtubeAudio';
+import { isSafeGoogleVideoUrl } from './youtubeAudio.ts';
 
 const CLIENT_TAG_BYTES = Buffer.from('kw-v1-a8f4c291e5b07d33', 'utf-8');
 export const REQUEST_SIGNATURE_WINDOW_SECONDS = 120;

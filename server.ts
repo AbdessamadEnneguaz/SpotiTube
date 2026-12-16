@@ -1,4 +1,4 @@
-import express, { Request, Response, NextFunction } from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
 import { spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -6,33 +6,33 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { resolveApkDownloadConfig } from './src/utils/apkDownload.js';
+import { resolveApkDownloadConfig } from './src/utils/apkDownload.ts';
 import {
   isBlockedUserAgent,
   isSafeUpstreamAudioUrl,
   safeFetchWithValidatedRedirects,
   sanitizeDownloadFilename,
   verifyServerRequestSignature,
-} from './lib/requestGuard.js';
+} from './lib/requestGuard.ts';
 import {
   fetchHlsFmp4Buffer,
   resolveFallbackAudioStream,
   sanitizeTrackHints,
-} from './lib/fallbackAudio.js';
+} from './lib/fallbackAudio.ts';
 import {
   isSearchRateLimited,
   sanitizeSearchQuery,
   searchYouTubeTracksWithStatus
-} from './lib/youtubeSearch.js';
+} from './lib/youtubeSearch.ts';
 import {
   AUDIO_CHUNK_BYTES,
-  AudioStreamFormat,
+  type AudioStreamFormat,
   isValidAudioVideoId,
   markYoutubeAudioCooldown,
   resolveAudioStreamWithStatus,
   clampByteRange,
   invalidateAudioStreamCache
-} from './lib/youtubeAudio.js';
+} from './lib/youtubeAudio.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -118,8 +118,14 @@ const ALLOWED_API_ORIGINS = new Set([
 app.use('/api', (req: Request, res: Response, next: NextFunction) => {
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
   const host = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+  const forwardedHost =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : '';
   if (origin) {
-    const isSameHostOrigin = Boolean(host && (origin === `https://${host}` || origin === `http://${host}`));
+    const isSameHostOrigin = [host, forwardedHost].some((candidate) =>
+      Boolean(candidate && (origin === `https://${candidate}` || origin === `http://${candidate}`))
+    );
     if (!ALLOWED_API_ORIGINS.has(origin) && !isSameHostOrigin) {
       res.setHeader('Vary', 'Origin');
       return res.status(403).json({ error: 'Origin not allowed.' });
@@ -853,6 +859,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         ws: { server: httpServer },
       },
       appType: 'spa',

@@ -4,6 +4,7 @@ import { YTPlayerInstance } from '../types/youtube';
 import { AudioDspPath, AudioEngineRuntimeStatus, AudioSettings, RepeatMode, Track } from '../types/music';
 import {
   buildMediaMetadataInit,
+  isKeepAliveAudioUrl,
   parseMediaBridgeCommand,
   registerPrimaryAudioElement,
   setAudioKeepAlivePlaying,
@@ -53,6 +54,7 @@ interface CachedStreamEntry {
   url: string;
   signedAtMs: number;
   isBlob?: boolean;
+  isFallback?: boolean;
 }
 
 interface PreparedDeckEntry {
@@ -116,7 +118,18 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
   const onLeadingSilenceDetectedRef = useRef(onLeadingSilenceDetected);
   const onEngineStatusChangeRef = useRef(onEngineStatusChange);
 
+  const isMountedRef = useRef<boolean>(true);
+  const isPlayerReadyRef = useRef<boolean>(false);
   const isCreatingRef = useRef<boolean>(false);
+  const pendingYtStartSecondsRef = useRef<number>(0);
+  const isStartingCrossfadeRef = useRef<boolean>(false);
+  const pendingHandoffElRef = useRef<HTMLAudioElement | null>(null);
+  const pendingHandoffCleanupRef = useRef<(() => void) | null>(null);
+  const ytResumeTimersRef = useRef<number[]>([]);
+  const lastInternalPauseAtRef = useRef<WeakMap<HTMLAudioElement, number>>(new WeakMap());
+  const deckTrackIdRef = useRef<WeakMap<HTMLAudioElement, string>>(new WeakMap());
+  const loadedYtVideoIdRef = useRef<string | null>(null);
+  const lastInternalYtPauseAtRef = useRef<number>(0);
   const lastHiddenAtRef = useRef<number>(-1);
   const engineModeRef = useRef<EngineMode>('youtube_iframe');
   const activeProbeSeqRef = useRef<number>(0);
@@ -162,6 +175,127 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       el.volume = masterVol * clampedFactor;
       el.muted = isMutedRef.current;
     }
+  };
+
+  const getAllNativeAudioEls = (): HTMLAudioElement[] => {
+    const els: HTMLAudioElement[] = [];
+    if (deckARef.current) els.push(deckARef.current);
+    if (deckBRef.current) els.push(deckBRef.current);
+    if (bypassAudioRef.current) els.push(bypassAudioRef.current);
+    return els;
+  };
+
+  const isSilentKeepAliveEl = (el: HTMLAudioElement | null): boolean => {
+    if (!el) return false;
+    const src = el.getAttribute('src') || el.currentSrc || '';
+    return isKeepAliveAudioUrl(src);
+  };
+
+  const pauseNativeAudioEl = (el: HTMLAudioElement | null, clearSrc = false) => {
+    if (!el) return;
+    const isKeepAlive = isSilentKeepAliveEl(el);
+    try {
+      if (!el.paused) {
+        lastInternalPauseAtRef.current.set(el, Date.now());
+      }
+      el.pause();
+      if (clearSrc && el.getAttribute('src') && !isKeepAlive) {
+        deckTrackIdRef.current.delete(el);
+        el.removeAttribute('src');
+        el.load();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const stopAllNativeAudio = (except: HTMLAudioElement | null = null, clearSrc = false) => {
+    for (const el of getAllNativeAudioEls()) {
+      if (el === except) continue;
+      if (isSilentKeepAliveEl(el) && !clearSrc) continue;
+      pauseNativeAudioEl(el, clearSrc);
+    }
+  };
+
+  const clearPendingHandoff = () => {
+    const cleanup = pendingHandoffCleanupRef.current;
+    pendingHandoffCleanupRef.current = null;
+    if (cleanup) {
+      try {
+        cleanup();
+      } catch {
+        // ignore
+      }
+    }
+    pendingHandoffElRef.current = null;
+  };
+
+  const clearYtResumeTimers = () => {
+    if (ytResumeTimersRef.current.length === 0) return;
+    for (const id of ytResumeTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    ytResumeTimersRef.current = [];
+  };
+
+  const cancelCrossfade = (stopOutgoing = true) => {
+    const cf = crossfadeRef.current;
+    crossfadeRef.current = null;
+    isStartingCrossfadeRef.current = false;
+    if (cf && stopOutgoing) {
+      pauseNativeAudioEl(cf.fromEl, true);
+    }
+  };
+
+  const silenceYouTubePlayer = (playerOverride?: YTPlayerInstance | null) => {
+    clearYtResumeTimers();
+    const p = playerOverride ?? playerRef.current;
+    if (!playerOverride || playerOverride === playerRef.current) {
+      loadedYtVideoIdRef.current = null;
+      lastInternalYtPauseAtRef.current = Date.now();
+    }
+    if (!p) return;
+    try {
+      p.mute?.();
+    } catch {
+      // ignore
+    }
+    try {
+      p.pauseVideo?.();
+    } catch {
+      // ignore
+    }
+    try {
+      p.stopVideo?.();
+    } catch {
+      // ignore
+    }
+  };
+
+  const restoreYouTubePlayerVolume = () => {
+    const p = playerRef.current;
+    if (!p || !isPlayerReadyRef.current) return;
+    try {
+      p.setVolume(volumeRef.current);
+      if (engineModeRef.current === 'youtube_iframe' && !isMutedRef.current) {
+        p.unMute();
+      } else {
+        p.mute();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const isNativeElAuthorizedToPlay = (el: HTMLAudioElement): boolean => {
+    if (isSilentKeepAliveEl(el)) return true;
+    if (!isPlayingRef.current) return false;
+    if (el === pendingHandoffElRef.current) return true;
+    if (engineModeRef.current !== 'native_audio') return false;
+    if (crossfadeRef.current && (el === crossfadeRef.current.fromEl || el === crossfadeRef.current.toEl)) {
+      return true;
+    }
+    return el === getActiveNativeAudioEl();
   };
 
   useEffect(() => {
@@ -368,8 +502,9 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       if (probeRes.ok) {
         const probeData = await probeRes.json();
         if (probeData?.available) {
+          const isFallback = Boolean(probeData.fallbackSource);
           const signedUrl = await buildSignedAudioUrl(track.youtubeId, Date.now(), hintParams);
-          return { url: signedUrl, signedAtMs: Date.now(), isBlob: false };
+          return { url: signedUrl, signedAtMs: Date.now(), isBlob: false, isFallback };
         }
       }
     } catch {
@@ -411,20 +546,38 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
         resolvedStreamCacheRef.current.set(targetTrack.youtubeId, fresh);
       }
 
+      if (resolved.isFallback) return;
+
       // If still pointing to same next track and eligible for Web Audio, warm standby deck!
       if (
+        isMountedRef.current &&
+        engineModeRef.current === 'native_audio' &&
         nextTrackRef.current?.youtubeId === targetTrack.youtubeId &&
         canRouteThroughWebAudio(resolved.url, window.location.origin)
       ) {
+        const playbackUrl =
+          resolved.url.startsWith('/api/audio') && !isSignatureFresh(resolved.signedAtMs)
+            ? await buildSignedAudioUrl(targetTrack.youtubeId)
+            : resolved.url;
+
+        if (
+          !isMountedRef.current ||
+          engineModeRef.current !== 'native_audio' ||
+          crossfadeRef.current ||
+          isStartingCrossfadeRef.current ||
+          nextTrackRef.current?.youtubeId !== targetTrack.youtubeId
+        ) {
+          return;
+        }
+
         const standbyIdx: 0 | 1 = activeDeckIdxRef.current === 0 ? 1 : 0;
         const standbyEl = getDeckEl(standbyIdx);
-        if (standbyEl && !crossfadeRef.current) {
-          const playbackUrl =
-            resolved.url.startsWith('/api/audio') && !isSignatureFresh(resolved.signedAtMs)
-              ? await buildSignedAudioUrl(targetTrack.youtubeId)
-              : resolved.url;
+        if (standbyEl && standbyEl !== getActiveNativeAudioEl()) {
+          pauseNativeAudioEl(standbyEl, false);
           ensureDeckAttachedForWebAudio(standbyEl, 0);
+          setDeckOutputLevel(standbyEl, 0);
           standbyEl.preload = 'auto';
+          deckTrackIdRef.current.set(standbyEl, targetTrack.youtubeId);
           standbyEl.src = playbackUrl;
           standbyEl.load();
           preparedDeckRef.current = {
@@ -467,10 +620,17 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
         onPlayPauseRef.current?.();
       }
       const activeNative = getActiveNativeAudioEl();
+      const activeTrackId = currentTrackRef.current?.youtubeId;
       if (engineModeRef.current === 'native_audio' && activeNative) {
-        sharedAudioEngine.resume();
-        activeNative.play().catch(() => {});
-      } else if (playerRef.current) {
+        silenceYouTubePlayer();
+        if (!crossfadeRef.current) stopAllNativeAudio(activeNative, false);
+        if (activeTrackId && deckTrackIdRef.current.get(activeNative) === activeTrackId) {
+          sharedAudioEngine.resume();
+          activeNative.play().catch(() => {});
+        }
+      } else if (playerRef.current && activeTrackId && loadedYtVideoIdRef.current === activeTrackId) {
+        stopAllNativeAudio(null, false);
+        restoreYouTubePlayerVolume();
         try {
           playerRef.current.playVideo();
         } catch {
@@ -529,10 +689,17 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
           onPlayPauseRef.current?.();
         }
         const activeNative = getActiveNativeAudioEl();
+        const activeTrackId = currentTrackRef.current?.youtubeId;
         if (engineModeRef.current === 'native_audio' && activeNative) {
-          sharedAudioEngine.resume();
-          activeNative.play().catch(() => {});
-        } else if (playerRef.current) {
+          silenceYouTubePlayer();
+          if (!crossfadeRef.current) stopAllNativeAudio(activeNative, false);
+          if (activeTrackId && deckTrackIdRef.current.get(activeNative) === activeTrackId) {
+            sharedAudioEngine.resume();
+            activeNative.play().catch(() => {});
+          }
+        } else if (playerRef.current && activeTrackId && loadedYtVideoIdRef.current === activeTrackId) {
+          stopAllNativeAudio(null, false);
+          restoreYouTubePlayerVolume();
           try {
             playerRef.current.playVideo();
           } catch {
@@ -658,14 +825,17 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
     }
   }, [currentTrack, isPlaying, engineMode]);
 
-  // Pre-warm YouTube IFrame API + run precision 150ms progress, pre-fetch, and crossfade loop
-  useEffect(() => {
-    let cancelled = false;
+  // Single guarded YT.Player factory (prevents duplicate hidden iframes from stale ready closures)
+  const ensureYouTubePlayerInstance = () => {
+    if (!isMountedRef.current || playerRef.current || isCreatingRef.current) return;
+    isCreatingRef.current = true;
+
     loadYouTubeIFrameAPI()
       .then(() => {
-        if (cancelled || playerRef.current || isCreatingRef.current) return;
-        if (!window.YT || !window.YT.Player) return;
-        isCreatingRef.current = true;
+        if (!isMountedRef.current || playerRef.current || !window.YT || !window.YT.Player) {
+          isCreatingRef.current = false;
+          return;
+        }
 
         new window.YT.Player('spotitube-iframe-anchor', {
           height: '100%',
@@ -681,8 +851,20 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
           },
           events: {
             onReady: (event) => {
+              if (!isMountedRef.current || (playerRef.current && playerRef.current !== event.target)) {
+                silenceYouTubePlayer(event.target);
+                try {
+                  event.target.destroy?.();
+                } catch {
+                  // ignore
+                }
+                isCreatingRef.current = false;
+                return;
+              }
+
               playerRef.current = event.target;
               isCreatingRef.current = false;
+              isPlayerReadyRef.current = true;
               setIsPlayerReady(true);
 
               try {
@@ -696,31 +878,67 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
                 // ignore
               }
 
-              event.target.setVolume(volumeRef.current);
-              if (isMutedRef.current) {
-                event.target.mute();
-              } else {
-                event.target.unMute();
-              }
-
-              if (engineModeRef.current === 'native_audio') {
+              const active = currentTrackRef.current;
+              if (engineModeRef.current !== 'youtube_iframe' || !active) {
+                silenceYouTubePlayer(event.target);
                 return;
               }
 
-              const active = currentTrackRef.current;
-              if (active) {
-                event.target.loadVideoById(active.youtubeId, 0);
-                if (isPlayingRef.current) {
-                  event.target.playVideo();
-                }
+              restoreYouTubePlayerVolume();
+              const startSec = pendingYtStartSecondsRef.current;
+              pendingYtStartSecondsRef.current = 0;
+
+              loadedYtVideoIdRef.current = active.youtubeId;
+              if (isPlayingRef.current) {
+                stopAllNativeAudio(null, false);
+                event.target.loadVideoById(active.youtubeId, startSec);
+              } else {
+                event.target.cueVideoById(active.youtubeId, startSec);
               }
             },
             onStateChange: (event) => {
-              if (engineModeRef.current !== 'youtube_iframe') return;
+              if (!isMountedRef.current || (playerRef.current && event.target !== playerRef.current)) {
+                silenceYouTubePlayer(event.target);
+                return;
+              }
+
               const state = event.data;
+              if (engineModeRef.current !== 'youtube_iframe') {
+                if (state === 1 || state === 3 || state === -1) {
+                  silenceYouTubePlayer(event.target);
+                }
+                return;
+              }
+
+              if (pendingHandoffElRef.current) {
+                if (state === 1) {
+                  try {
+                    event.target.mute();
+                    event.target.pauseVideo();
+                  } catch {
+                    // ignore
+                  }
+                }
+                return;
+              }
+
+              if (!isPlayingRef.current && state === 1) {
+                try {
+                  lastInternalYtPauseAtRef.current = Date.now();
+                  event.target.pauseVideo();
+                } catch {
+                  // ignore
+                }
+                return;
+              }
+
               if (state === 1) {
+                stopAllNativeAudio(null, false);
                 onPlayerStateChangeRef.current('playing');
               } else if (state === 2) {
+                if (Date.now() - lastInternalYtPauseAtRef.current < 400) {
+                  return;
+                }
                 const hiddenElapsedMs =
                   lastHiddenAtRef.current > 0 ? Date.now() - lastHiddenAtRef.current : -1;
                 if (
@@ -730,9 +948,15 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
                     msSinceHidden: hiddenElapsedMs,
                   })
                 ) {
+                  clearYtResumeTimers();
                   for (const delayMs of [120, 400, 900, 1600]) {
-                    setTimeout(() => {
-                      if (engineModeRef.current === 'youtube_iframe' && isPlayingRef.current) {
+                    const tid = window.setTimeout(() => {
+                      if (
+                        isMountedRef.current &&
+                        engineModeRef.current === 'youtube_iframe' &&
+                        isPlayingRef.current &&
+                        !pendingHandoffElRef.current
+                      ) {
                         try {
                           playerRef.current?.playVideo();
                         } catch {
@@ -740,6 +964,7 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
                         }
                       }
                     }, delayMs);
+                    ytResumeTimersRef.current.push(tid);
                   }
                   return;
                 }
@@ -751,7 +976,7 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
               }
             },
             onError: (err) => {
-              if (engineModeRef.current !== 'youtube_iframe') return;
+              if (!isMountedRef.current || engineModeRef.current !== 'youtube_iframe') return;
               console.warn('YouTube IFrame player error code:', err.data);
               if (currentTrackRef.current && onTrackErrorRef.current) {
                 onTrackErrorRef.current(currentTrackRef.current, err.data);
@@ -763,6 +988,12 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       .catch(() => {
         isCreatingRef.current = false;
       });
+  };
+
+  // Pre-warm YouTube IFrame API + run precision 80ms progress, pre-fetch, crossfade, and exclusivity watchdog loop
+  useEffect(() => {
+    isMountedRef.current = true;
+    ensureYouTubePlayerInstance();
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
@@ -776,13 +1007,23 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       void clearBackgroundNowPlayingNotification();
 
       const activeNative = getActiveNativeAudioEl();
-      if (isPlayingRef.current && currentTrackRef.current) {
+      const activeTrackId = currentTrackRef.current?.youtubeId;
+      if (isPlayingRef.current && activeTrackId) {
         if (engineModeRef.current === 'native_audio' && activeNative) {
-          if (activeNative.paused) {
+          silenceYouTubePlayer();
+          if (!crossfadeRef.current) stopAllNativeAudio(activeNative, false);
+          if (activeNative.paused && activeNative.src && deckTrackIdRef.current.get(activeNative) === activeTrackId) {
             sharedAudioEngine.resume();
             activeNative.play().catch(() => {});
           }
-        } else if (playerRef.current) {
+        } else if (
+          playerRef.current &&
+          isPlayerReadyRef.current &&
+          !pendingHandoffElRef.current &&
+          loadedYtVideoIdRef.current === activeTrackId
+        ) {
+          stopAllNativeAudio(null, false);
+          restoreYouTubePlayerVolume();
           try {
             const st = playerRef.current.getPlayerState();
             if (st !== 1 && st !== 3) {
@@ -834,8 +1075,29 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
         }
       }
 
+      // Single-source audio watchdog: ensure only the authorized engine/deck can produce audio
+      for (const el of getAllNativeAudioEls()) {
+        if (!el.paused && !isNativeElAuthorizedToPlay(el)) {
+          pauseNativeAudioEl(el, false);
+        }
+      }
+      if (playerRef.current && isPlayerReadyRef.current) {
+        try {
+          const ytState = playerRef.current.getPlayerState?.();
+          if (engineModeRef.current !== 'youtube_iframe') {
+            if (ytState === 1 || ytState === 3) {
+              silenceYouTubePlayer();
+            }
+          } else if (!isPlayingRef.current && ytState === 1) {
+            playerRef.current.pauseVideo();
+          }
+        } catch {
+          // ignore transient ticks
+        }
+      }
+
       // Active crossfade gain envelope progression
-      if (crossfadeRef.current) {
+      if (crossfadeRef.current && isPlayingRef.current) {
         const cf = crossfadeRef.current;
         const elapsed = Date.now() - cf.startedAtMs;
         const progress01 = Math.min(1, Math.max(0, elapsed / cf.durationMs));
@@ -844,13 +1106,7 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
         setDeckOutputLevel(cf.toEl, incomingGain);
 
         if (progress01 >= 1) {
-          try {
-            cf.fromEl.pause();
-            cf.fromEl.removeAttribute('src');
-            cf.fromEl.load();
-          } catch {
-            // ignore
-          }
+          pauseNativeAudioEl(cf.fromEl, true);
           setDeckOutputLevel(cf.toEl, 1);
           crossfadeRef.current = null;
         }
@@ -915,6 +1171,7 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
         const cfSec = audioSettingsRef.current.crossfadeSeconds;
         if (
           !crossfadeRef.current &&
+          !isStartingCrossfadeRef.current &&
           !isBypassActiveRef.current &&
           isPlayingRef.current &&
           candidateNext &&
@@ -929,12 +1186,15 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
             repeatMode: repeatModeRef.current,
           })
         ) {
-          const fromEl = getDeckEl(activeDeckIdxRef.current);
-          const toEl = getDeckEl(prepared.deckIndex);
+          const fromIdx = activeDeckIdxRef.current;
+          const toIdx = prepared.deckIndex;
+          const fromEl = getDeckEl(fromIdx);
+          const toEl = getDeckEl(toIdx);
+          const cfSeq = activeProbeSeqRef.current;
           if (fromEl && toEl && fromEl !== toEl && toEl.src) {
-            skipNextTrackLoadIdRef.current = candidateNext.youtubeId;
-            activeDeckIdxRef.current = prepared.deckIndex;
+            isStartingCrossfadeRef.current = true;
             preparedDeckRef.current = null;
+            pendingHandoffElRef.current = toEl;
 
             ensureDeckAttachedForWebAudio(toEl, 0);
             setDeckOutputLevel(toEl, 0);
@@ -942,6 +1202,21 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
             toEl
               .play()
               .then(() => {
+                isStartingCrossfadeRef.current = false;
+                if (pendingHandoffElRef.current === toEl) {
+                  pendingHandoffElRef.current = null;
+                }
+                if (
+                  !isMountedRef.current ||
+                  !isPlayingRef.current ||
+                  activeProbeSeqRef.current !== cfSeq ||
+                  engineModeRef.current !== 'native_audio'
+                ) {
+                  pauseNativeAudioEl(toEl, false);
+                  return;
+                }
+                skipNextTrackLoadIdRef.current = candidateNext.youtubeId;
+                activeDeckIdxRef.current = toIdx;
                 crossfadeRef.current = {
                   fromEl,
                   toEl,
@@ -951,7 +1226,12 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
                 onCrossfadeNextRef.current?.();
               })
               .catch(() => {
+                isStartingCrossfadeRef.current = false;
+                if (pendingHandoffElRef.current === toEl) {
+                  pendingHandoffElRef.current = null;
+                }
                 skipNextTrackLoadIdRef.current = null;
+                pauseNativeAudioEl(toEl, false);
                 setDeckOutputLevel(fromEl, 1);
               });
           }
@@ -996,8 +1276,21 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
     }, 80);
 
     return () => {
-      cancelled = true;
+      isMountedRef.current = false;
       clearInterval(timer);
+      clearPendingHandoff();
+      clearYtResumeTimers();
+      cancelCrossfade(true);
+      stopAllNativeAudio(null, true);
+      silenceYouTubePlayer();
+      try {
+        playerRef.current?.destroy?.();
+      } catch {
+        // ignore
+      }
+      playerRef.current = null;
+      isPlayerReadyRef.current = false;
+      isCreatingRef.current = false;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
       setAudioKeepAlivePlaying(false);
@@ -1016,13 +1309,19 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
   }, []);
 
   const startOrLoadYouTubeIFrame = (track: Track, startSeconds = 0) => {
+    clearPendingHandoff();
+    cancelCrossfade(true);
+    stopAllNativeAudio(null, false);
     setActiveEngine('youtube_iframe');
 
-    if (playerRef.current && isPlayerReady) {
+    if (playerRef.current && isPlayerReadyRef.current) {
+      restoreYouTubePlayerVolume();
+      loadedYtVideoIdRef.current = track.youtubeId;
       try {
-        playerRef.current.loadVideoById(track.youtubeId, startSeconds);
         if (isPlayingRef.current) {
-          playerRef.current.playVideo();
+          playerRef.current.loadVideoById(track.youtubeId, startSeconds);
+        } else {
+          playerRef.current.cueVideoById(track.youtubeId, startSeconds);
         }
       } catch (e) {
         console.warn('Error loading video by ID:', e);
@@ -1030,116 +1329,8 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       return;
     }
 
-    if (isCreatingRef.current) return;
-    isCreatingRef.current = true;
-
-    loadYouTubeIFrameAPI().then(() => {
-      if (!window.YT || !window.YT.Player) {
-        isCreatingRef.current = false;
-        return;
-      }
-
-      const initialTrack = currentTrackRef.current;
-      if (!initialTrack) {
-        isCreatingRef.current = false;
-        return;
-      }
-
-      new window.YT.Player('spotitube-iframe-anchor', {
-        height: '100%',
-        width: '100%',
-        videoId: initialTrack.youtubeId,
-        playerVars: {
-          autoplay: 1,
-          controls: 1,
-          modestbranding: 1,
-          rel: 0,
-          playsinline: 1,
-          enablejsapi: 1,
-          origin: window.location.origin,
-        },
-        events: {
-          onReady: (event) => {
-            playerRef.current = event.target;
-            isCreatingRef.current = false;
-            setIsPlayerReady(true);
-
-            try {
-              const iframeEl = event.target.getIframe?.();
-              if (iframeEl) {
-                iframeEl.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
-                iframeEl.setAttribute('tabindex', '-1');
-                iframeEl.style.pointerEvents = 'none';
-              }
-            } catch {
-              // ignore
-            }
-
-            event.target.setVolume(volumeRef.current);
-            if (isMutedRef.current) {
-              event.target.mute();
-            } else {
-              event.target.unMute();
-            }
-
-            if (engineModeRef.current === 'native_audio') {
-              event.target.pauseVideo();
-              return;
-            }
-
-            const latest = currentTrackRef.current;
-            if (latest && latest.youtubeId !== initialTrack.youtubeId) {
-              event.target.loadVideoById(latest.youtubeId, startSeconds);
-            }
-            if (isPlayingRef.current) {
-              event.target.playVideo();
-            }
-          },
-          onStateChange: (event) => {
-            if (engineModeRef.current !== 'youtube_iframe') return;
-            const state = event.data;
-            if (state === 1) {
-              onPlayerStateChangeRef.current('playing');
-            } else if (state === 2) {
-              const hiddenElapsedMs =
-                lastHiddenAtRef.current > 0 ? Date.now() - lastHiddenAtRef.current : -1;
-              if (
-                shouldPreserveIntentOnVisibilityPause({
-                  isDocumentHidden: document.hidden,
-                  userIntendedPlay: isPlayingRef.current,
-                  msSinceHidden: hiddenElapsedMs,
-                })
-              ) {
-                for (const delayMs of [120, 400, 900, 1600]) {
-                  setTimeout(() => {
-                    if (engineModeRef.current === 'youtube_iframe' && isPlayingRef.current) {
-                      try {
-                        playerRef.current?.playVideo();
-                      } catch {
-                        // ignore
-                      }
-                    }
-                  }, delayMs);
-                }
-                return;
-              }
-              onPlayerStateChangeRef.current('paused');
-            } else if (state === 0) {
-              onPlayerStateChangeRef.current('ended');
-            } else if (state === 3) {
-              onPlayerStateChangeRef.current('buffering');
-            }
-          },
-          onError: (err) => {
-            if (engineModeRef.current !== 'youtube_iframe') return;
-            console.warn('YouTube IFrame player error code:', err.data);
-            if (currentTrackRef.current && onTrackErrorRef.current) {
-              onTrackErrorRef.current(currentTrackRef.current, err.data);
-            }
-          },
-        },
-      });
-    });
+    pendingYtStartSecondsRef.current = startSeconds;
+    ensureYouTubePlayerInstance();
   };
 
   // Play native URL either through Web Audio mastering deck (same-origin/blob) or clean bypass deck (external mirror)
@@ -1147,28 +1338,29 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
     track: Track,
     url: string,
     startSeconds = 0,
-    preferredDeckIdx?: 0 | 1
+    preferredDeckIdx?: 0 | 1,
+    expectedSeq?: number
   ): Promise<boolean> => {
+    const seq = expectedSeq ?? activeProbeSeqRef.current;
     const useWebAudio = canRouteThroughWebAudio(url, window.location.origin);
+
+    clearPendingHandoff();
+    cancelCrossfade(true);
 
     if (useWebAudio) {
       const targetIdx = preferredDeckIdx ?? activeDeckIdxRef.current;
       const el = getDeckEl(targetIdx);
       if (!el) return false;
 
-      // Pause bypass if it was active
-      if (bypassAudioRef.current && !bypassAudioRef.current.paused) {
-        try {
-          bypassAudioRef.current.pause();
-        } catch {
-          // ignore
-        }
-      }
-
+      stopAllNativeAudio(el, false);
       isBypassActiveRef.current = false;
       activeDeckIdxRef.current = targetIdx;
+      setActiveEngine('native_audio');
+      silenceYouTubePlayer();
+
       ensureDeckAttachedForWebAudio(el, 1);
 
+      deckTrackIdRef.current.set(el, track.youtubeId);
       if (el.src !== url && !el.src.endsWith(url)) {
         el.preload = 'auto';
         el.src = url;
@@ -1182,16 +1374,22 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       }
       setDeckOutputLevel(el, 1);
 
-      setActiveEngine('native_audio');
-      try {
-        playerRef.current?.pauseVideo();
-      } catch {
-        // ignore
-      }
-
       if (isPlayingRef.current) {
         sharedAudioEngine.resume();
         await el.play();
+        if (
+          !isMountedRef.current ||
+          seq !== activeProbeSeqRef.current ||
+          !isPlayingRef.current ||
+          currentTrackRef.current?.youtubeId !== track.youtubeId ||
+          engineModeRef.current !== 'native_audio' ||
+          getActiveNativeAudioEl() !== el
+        ) {
+          pauseNativeAudioEl(el, false);
+          return false;
+        }
+        stopAllNativeAudio(el, false);
+        silenceYouTubePlayer();
       }
       return true;
     }
@@ -1200,17 +1398,13 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
     const bypass = bypassAudioRef.current;
     if (!bypass) return false;
 
-    const currentDeck = getDeckEl(activeDeckIdxRef.current);
-    if (currentDeck && !currentDeck.paused) {
-      try {
-        currentDeck.pause();
-      } catch {
-        // ignore
-      }
-    }
-
+    stopAllNativeAudio(bypass, false);
     isBypassActiveRef.current = true;
+    setActiveEngine('native_audio');
+    silenceYouTubePlayer();
+
     bypass.preload = 'auto';
+    deckTrackIdRef.current.set(bypass, track.youtubeId);
     bypass.src = url;
     if (startSeconds > 0.4) {
       try {
@@ -1221,22 +1415,35 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
     }
     setDeckOutputLevel(bypass, 1);
 
-    setActiveEngine('native_audio');
-    try {
-      playerRef.current?.pauseVideo();
-    } catch {
-      // ignore
-    }
-
     if (isPlayingRef.current) {
       await bypass.play();
+      if (
+        !isMountedRef.current ||
+        seq !== activeProbeSeqRef.current ||
+        !isPlayingRef.current ||
+        currentTrackRef.current?.youtubeId !== track.youtubeId ||
+        engineModeRef.current !== 'native_audio' ||
+        getActiveNativeAudioEl() !== bypass
+      ) {
+        pauseNativeAudioEl(bypass, false);
+        return false;
+      }
+      stopAllNativeAudio(bypass, false);
+      silenceYouTubePlayer();
     }
     return true;
   };
 
   // Track change lifecycle: Offline IndexedDB -> Pre-fetched gapless deck -> Instant IFrame + background native upgrade
   useEffect(() => {
-    if (!currentTrack) return;
+    if (!currentTrack) {
+      activeProbeSeqRef.current += 1;
+      clearPendingHandoff();
+      cancelCrossfade(true);
+      stopAllNativeAudio(null, false);
+      silenceYouTubePlayer();
+      return;
+    }
 
     // Clear prefetch & onset detection state for newly playing track
     prefetchedForIdRef.current = null;
@@ -1249,32 +1456,28 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
     // If this track was just started cleanly via crossfade, preserve its active crossfading deck!
     if (skipNextTrackLoadIdRef.current === currentTrack.youtubeId) {
       skipNextTrackLoadIdRef.current = null;
+      silenceYouTubePlayer();
       return;
-    }
-
-    // Cancel any in-progress crossfade on manual track switch
-    if (crossfadeRef.current) {
-      try {
-        crossfadeRef.current.fromEl.pause();
-      } catch {
-        // ignore
-      }
-      crossfadeRef.current = null;
     }
 
     const seq = ++activeProbeSeqRef.current;
 
-    // Pause active native audio before switching
-    const curActiveNative = getActiveNativeAudioEl();
-    if (engineModeRef.current === 'native_audio' && curActiveNative) {
-      try {
-        curActiveNative.pause();
-      } catch {
-        // ignore
-      }
-    }
+    // Cancel any in-progress handoff/crossfade and silence every audio source before switching
+    clearPendingHandoff();
+    cancelCrossfade(true);
+    const preparedEl =
+      preparedDeckRef.current?.youtubeId === currentTrack.youtubeId
+        ? getDeckEl(preparedDeckRef.current.deckIndex)
+        : null;
+    stopAllNativeAudio(preparedEl, true);
+    silenceYouTubePlayer();
 
     let cancelled = false;
+    const isStale = () =>
+      cancelled ||
+      !isMountedRef.current ||
+      seq !== activeProbeSeqRef.current ||
+      currentTrackRef.current?.youtubeId !== currentTrack.youtubeId;
 
     // Fast path 1: Already warmed & prepared on standby deck!
     const prepared = preparedDeckRef.current;
@@ -1290,26 +1493,28 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
             resolvedStreamCacheRef.current.set(currentTrack.youtubeId, {
               url: finalUrl,
               signedAtMs: Date.now(),
+              isFallback: cached.isFallback,
             });
           }
-          if (cancelled || currentTrackRef.current?.youtubeId !== currentTrack.youtubeId) return;
+          if (isStale()) return;
           try {
-            await playNativeUrl(currentTrack, finalUrl, 0, prepared.deckIndex);
+            await playNativeUrl(currentTrack, finalUrl, 0, prepared.deckIndex, seq);
           } catch {
-            if (currentTrackRef.current?.youtubeId === currentTrack.youtubeId) {
+            if (!isStale()) {
               startOrLoadYouTubeIFrame(currentTrack, 0);
             }
           }
         })();
         return () => {
           cancelled = true;
+          clearPendingHandoff();
         };
       }
     }
 
     // Fast path 2: Cached stream URL from earlier prefetch or previous play
     const cachedStream = resolvedStreamCacheRef.current.get(currentTrack.youtubeId);
-    if (cachedStream) {
+    if (cachedStream && !cachedStream.isFallback) {
       (async () => {
         const freshUrl =
           cachedStream.url.startsWith('/api/audio') && !isSignatureFresh(cachedStream.signedAtMs)
@@ -1320,26 +1525,28 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
             url: freshUrl,
             signedAtMs: Date.now(),
             isBlob: cachedStream.isBlob,
+            isFallback: cachedStream.isFallback,
           });
         }
-        if (cancelled || currentTrackRef.current?.youtubeId !== currentTrack.youtubeId) return;
+        if (isStale()) return;
         try {
-          await playNativeUrl(currentTrack, freshUrl, 0);
+          await playNativeUrl(currentTrack, freshUrl, 0, undefined, seq);
         } catch {
-          if (currentTrackRef.current?.youtubeId === currentTrack.youtubeId) {
+          if (!isStale()) {
             startOrLoadYouTubeIFrame(currentTrack, 0);
           }
         }
       })();
       return () => {
         cancelled = true;
+        clearPendingHandoff();
       };
     }
 
     // Fast path 3: Check IndexedDB offline storage before touching YouTube IFrame
     (async () => {
       const offlineRec = await getOfflineTrackRecord(currentTrack.youtubeId);
-      if (cancelled || seq !== activeProbeSeqRef.current) return;
+      if (isStale()) return;
 
       if (offlineRec?.audioBlob && offlineRec.audioBlob.size > 1024) {
         let blobUrl = blobUrlCacheRef.current.get(currentTrack.youtubeId);
@@ -1351,11 +1558,13 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
           url: blobUrl,
           signedAtMs: Date.now(),
           isBlob: true,
+          isFallback: false,
         });
         try {
-          await playNativeUrl(currentTrack, blobUrl, 0);
+          await playNativeUrl(currentTrack, blobUrl, 0, undefined, seq);
           return;
         } catch {
+          if (isStale()) return;
           // Fall through if local blob decoding fails
         }
       }
@@ -1364,16 +1573,12 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
         return;
       }
 
-      // Start immediately via pre-warmed YouTube IFrame at 0ms while probing native stream in background
+      // Start immediately via pre-warmed YouTube IFrame at 0ms while probing exact native stream in background
       startOrLoadYouTubeIFrame(currentTrack, 0);
 
       const resolved = await resolveNativeStreamForTrack(currentTrack, 4200);
-      if (
-        cancelled ||
-        seq !== activeProbeSeqRef.current ||
-        !resolved ||
-        currentTrackRef.current?.youtubeId !== currentTrack.youtubeId
-      ) {
+      if (isStale() || !resolved || resolved.isFallback) {
+        // Keep exact YouTube IFrame playing rather than cutting over mid-song to a fuzzy SoundCloud/Audius fallback
         return;
       }
 
@@ -1383,19 +1588,38 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       const targetEl = useWebAudio ? getDeckEl(activeDeckIdxRef.current) : bypassAudioRef.current;
       if (!targetEl) return;
 
+      clearPendingHandoff();
+      pauseNativeAudioEl(targetEl, false);
       if (useWebAudio) {
         ensureDeckAttachedForWebAudio(targetEl, 1);
       }
       targetEl.preload = 'auto';
+      deckTrackIdRef.current.set(targetEl, currentTrack.youtubeId);
       targetEl.src = resolved.url;
 
       const onCanPlayHandoff = () => {
         targetEl.removeEventListener('canplay', onCanPlayHandoff);
-        if (cancelled || seq !== activeProbeSeqRef.current) return;
-        if (currentTrackRef.current?.youtubeId !== currentTrack.youtubeId) return;
+        if (pendingHandoffCleanupRef.current === cleanupListener) {
+          pendingHandoffCleanupRef.current = null;
+        }
+        if (isStale() || !isPlayingRef.current || engineModeRef.current !== 'youtube_iframe') {
+          pauseNativeAudioEl(targetEl, false);
+          return;
+        }
 
         const resumePos = playerRef.current?.getCurrentTime?.() || 0;
-        isBypassActiveRef.current = !useWebAudio;
+        // Mark handoff pending before pausing YouTube so onStateChange(2) does not flip isPlaying to false
+        pendingHandoffElRef.current = targetEl;
+        clearYtResumeTimers();
+        lastInternalYtPauseAtRef.current = Date.now();
+        try {
+          playerRef.current?.mute?.();
+          playerRef.current?.pauseVideo?.();
+        } catch {
+          // ignore
+        }
+
+        stopAllNativeAudio(targetEl, false);
         try {
           if (resumePos > 0.4) targetEl.currentTime = resumePos;
         } catch {
@@ -1403,81 +1627,127 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
         }
         setDeckOutputLevel(targetEl, 1);
 
-        if (isPlayingRef.current) {
-          if (useWebAudio) sharedAudioEngine.resume();
-          targetEl
-            .play()
-            .then(() => {
-              setActiveEngine('native_audio');
+        if (useWebAudio) sharedAudioEngine.resume();
+        targetEl
+          .play()
+          .then(() => {
+            if (pendingHandoffElRef.current === targetEl) {
+              pendingHandoffElRef.current = null;
+            }
+            if (isStale() || !isPlayingRef.current) {
+              pauseNativeAudioEl(targetEl, false);
+              return;
+            }
+            isBypassActiveRef.current = !useWebAudio;
+            setActiveEngine('native_audio');
+            stopAllNativeAudio(targetEl, false);
+            silenceYouTubePlayer();
+          })
+          .catch(() => {
+            if (pendingHandoffElRef.current === targetEl) {
+              pendingHandoffElRef.current = null;
+            }
+            pauseNativeAudioEl(targetEl, true);
+            // Restore YouTube IFrame seamlessly if browser blocks native audio handoff
+            if (!isStale() && isPlayingRef.current && engineModeRef.current === 'youtube_iframe') {
+              restoreYouTubePlayerVolume();
               try {
-                playerRef.current?.pauseVideo();
+                playerRef.current?.playVideo();
               } catch {
                 // ignore
               }
-            })
-            .catch(() => {
-              // Keep IFrame playing seamlessly if browser blocks handoff
-            });
-        }
+            }
+          });
       };
 
+      const cleanupListener = () => {
+        targetEl.removeEventListener('canplay', onCanPlayHandoff);
+      };
+      pendingHandoffCleanupRef.current = cleanupListener;
       targetEl.addEventListener('canplay', onCanPlayHandoff, { once: true });
     })();
 
     return () => {
       cancelled = true;
+      clearPendingHandoff();
     };
   }, [currentTrack?.youtubeId]);
 
-  // Sync Play / Pause State across active engine
+  // Sync Play / Pause State across active engine (always silencing inactive sources and using refs to avoid stale mode closures)
   useEffect(() => {
     if (!currentTrack) return;
 
+    const mode = engineModeRef.current;
     const activeNative = getActiveNativeAudioEl();
-    if (engineMode === 'native_audio' && activeNative) {
-      if (isPlaying) {
-        if (activeNative.paused && activeNative.src) {
-          if (!isBypassActiveRef.current) sharedAudioEngine.resume();
-          activeNative.play().catch(() => {});
+
+    if (!isPlaying) {
+      clearPendingHandoff();
+      clearYtResumeTimers();
+      cancelCrossfade(true);
+      stopAllNativeAudio(null, false);
+      if (playerRef.current && isPlayerReadyRef.current) {
+        try {
+          if (mode !== 'youtube_iframe') {
+            silenceYouTubePlayer();
+          } else {
+            const state = playerRef.current.getPlayerState();
+            if (state === 1 || state === 3) {
+              lastInternalYtPauseAtRef.current = Date.now();
+              playerRef.current.pauseVideo();
+            }
+          }
+        } catch {
+          // player might not be fully active yet
         }
-      } else if (!activeNative.paused) {
-        activeNative.pause();
       }
       return;
     }
 
-    if (!playerRef.current || !isPlayerReady) return;
+    if (mode === 'native_audio' && activeNative) {
+      silenceYouTubePlayer();
+      if (!crossfadeRef.current) {
+        stopAllNativeAudio(activeNative, false);
+      }
+      if (
+        activeNative.paused &&
+        activeNative.src &&
+        deckTrackIdRef.current.get(activeNative) === currentTrack.youtubeId
+      ) {
+        if (!isBypassActiveRef.current) sharedAudioEngine.resume();
+        activeNative.play().catch(() => {});
+      }
+      return;
+    }
+
+    stopAllNativeAudio(null, false);
+    if (
+      !playerRef.current ||
+      !isPlayerReadyRef.current ||
+      pendingHandoffElRef.current ||
+      loadedYtVideoIdRef.current !== currentTrack.youtubeId
+    ) {
+      return;
+    }
+    restoreYouTubePlayerVolume();
     try {
       const state = playerRef.current.getPlayerState();
-      if (isPlaying && state !== 1 && state !== 3) {
+      if (state !== 1 && state !== 3) {
         playerRef.current.playVideo();
-      } else if (!isPlaying && state === 1) {
-        playerRef.current.pauseVideo();
       }
     } catch {
       // player might not be fully active yet
     }
   }, [isPlaying, isPlayerReady, currentTrack, engineMode]);
 
-  // Sync Volume across active engines
+  // Sync Volume across active engines (never unmute YouTube while native_audio is active)
   useEffect(() => {
     const activeNative = getActiveNativeAudioEl();
     if (activeNative && !crossfadeRef.current) {
       setDeckOutputLevel(activeNative, 1);
     }
 
-    if (!playerRef.current || !isPlayerReady) return;
-    try {
-      playerRef.current.setVolume(volume);
-      if (isMuted) {
-        playerRef.current.mute();
-      } else {
-        playerRef.current.unMute();
-      }
-    } catch {
-      // ignore
-    }
-  }, [volume, isMuted, isPlayerReady]);
+    restoreYouTubePlayerVolume();
+  }, [volume, isMuted, isPlayerReady, engineMode]);
 
   // Sync Seek target across active engine & external lockscreen seekbar
   useEffect(() => {
@@ -1525,7 +1795,7 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       }
     };
 
-    if (engineMode === 'native_audio' && activeNative) {
+    if (engineModeRef.current === 'native_audio' && activeNative) {
       try {
         activeNative.currentTime = seekTarget;
       } catch {
@@ -1536,7 +1806,7 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       return;
     }
 
-    if (playerRef.current && isPlayerReady) {
+    if (playerRef.current && isPlayerReadyRef.current) {
       try {
         playerRef.current.seekTo(seekTarget, true);
         if (document.activeElement?.id === 'spotitube-iframe-anchor') {
@@ -1552,16 +1822,42 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
   }, [seekTarget, isPlayerReady, engineMode]);
 
   const handleAudioElPlay = (el: HTMLAudioElement | null) => {
+    if (!el) return;
+    if (!isNativeElAuthorizedToPlay(el)) {
+      pauseNativeAudioEl(el, false);
+      return;
+    }
+    if (!isSilentKeepAliveEl(el)) {
+      if (el !== pendingHandoffElRef.current) {
+        silenceYouTubePlayer();
+        if (!crossfadeRef.current) {
+          stopAllNativeAudio(el, false);
+        }
+      } else {
+        try {
+          playerRef.current?.mute?.();
+          playerRef.current?.pauseVideo?.();
+        } catch {
+          // ignore
+        }
+      }
+    }
     if (el === getActiveNativeAudioEl() && engineModeRef.current === 'native_audio') {
       onPlayerStateChangeRef.current('playing');
     }
   };
 
   const handleAudioElPause = (el: HTMLAudioElement | null) => {
+    if (!el) return;
+    const lastInternal = lastInternalPauseAtRef.current.get(el) || 0;
+    if (Date.now() - lastInternal < 250) {
+      return;
+    }
     if (
       el === getActiveNativeAudioEl() &&
       engineModeRef.current === 'native_audio' &&
-      el?.getAttribute('src') &&
+      el.getAttribute('src') &&
+      !isSilentKeepAliveEl(el) &&
       !document.hidden &&
       !crossfadeRef.current
     ) {
@@ -1595,8 +1891,11 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
         el !== bypassAudioRef.current
       ) {
         const bypass = bypassAudioRef.current;
+        stopAllNativeAudio(bypass, false);
+        silenceYouTubePlayer();
         isBypassActiveRef.current = true;
         bypass.preload = 'auto';
+        deckTrackIdRef.current.set(bypass, currentTrackRef.current.youtubeId);
         bypass.src = failedSrc;
         try {
           if (resumeSec > 0.4) bypass.currentTime = resumeSec;

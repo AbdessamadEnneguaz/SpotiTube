@@ -1,4 +1,4 @@
-import { isSafeUpstreamAudioUrl, safeFetchWithValidatedRedirects } from './requestGuard';
+import { isSafeUpstreamAudioUrl, safeFetchWithValidatedRedirects } from './requestGuard.ts';
 
 export interface TrackLookupHints {
   title: string;
@@ -62,7 +62,7 @@ function tokenizeWords(input: string): string[] {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 2 && !['ft', 'feat', 'official', 'video', 'audio', 'lyrics', 'hd', '4k'].includes(w));
 }
@@ -96,6 +96,10 @@ export function scoreFallbackCandidate(params: {
   let titleMatches = 0;
   for (const tok of targetTitleTokens) {
     if (candTokens.has(tok)) titleMatches += 1;
+  }
+
+  if (targetTitleTokens.length === 0 && targetArtistTokens.length === 0) {
+    return -10_000;
   }
 
   if (targetTitleTokens.length > 0 && titleMatches === 0) {

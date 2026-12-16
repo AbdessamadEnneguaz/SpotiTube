@@ -1,7 +1,7 @@
 import {
   resolveFallbackAudioStream,
-  TrackLookupHints,
-} from './fallbackAudio';
+  type TrackLookupHints,
+} from './fallbackAudio.ts';
 
 const YOUTUBE_ID_RE = /^[0-9A-Za-z_-]{11}$/;
 const AUDIO_CACHE_TTL_MS = 15 * 60 * 1000;
