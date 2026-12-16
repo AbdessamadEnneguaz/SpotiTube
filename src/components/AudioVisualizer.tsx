@@ -57,6 +57,11 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, width, height);
 
+      const isDarkTheme =
+        typeof document !== 'undefined'
+          ? document.documentElement.classList.contains('dark')
+          : true;
+
       // Subtle background grid lines (+12dB, +6dB, 0dB, -6dB, -12dB)
       const padX = 14;
       const padY = 16;
@@ -68,7 +73,13 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
         const y = midY - (db / 14) * (plotH / 2);
         ctx.beginPath();
         ctx.strokeStyle =
-          db === 0 ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.05)';
+          db === 0
+            ? isDarkTheme
+              ? 'rgba(255, 255, 255, 0.16)'
+              : 'rgba(24, 16, 18, 0.18)'
+            : isDarkTheme
+              ? 'rgba(255, 255, 255, 0.05)'
+              : 'rgba(24, 16, 18, 0.06)';
         ctx.lineWidth = db === 0 ? 1 : 0.75;
         if (db === 0) ctx.setLineDash([4, 4]);
         else ctx.setLineDash([]);
@@ -172,7 +183,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
         ctx.stroke();
 
         traceCurve();
-        ctx.strokeStyle = '#FF4D45';
+        ctx.strokeStyle = '#EF4444';
         ctx.lineWidth = 2.2;
         ctx.stroke();
       }
@@ -185,10 +196,10 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
 
         ctx.beginPath();
         ctx.arc(x, y, 4.2, 0, Math.PI * 2);
-        ctx.fillStyle = db === 0 ? '#E4E4E7' : '#EF4444';
+        ctx.fillStyle = db === 0 ? (isDarkTheme ? '#E4E4E7' : '#52525B') : '#EF4444';
         ctx.fill();
         ctx.lineWidth = 1.5;
-        ctx.strokeStyle = '#0D0A0B';
+        ctx.strokeStyle = isDarkTheme ? '#0D0A0B' : '#FFFFFF';
         ctx.stroke();
       });
 
@@ -216,11 +227,21 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
       }
     };
 
+    const themeObserver =
+      typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
+        ? new MutationObserver(() => renderFrame(performance.now()))
+        : null;
+    themeObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+
     drawLoopRef.current = ensureLoop;
     ensureLoop();
 
     return () => {
       isDisposed = true;
+      themeObserver?.disconnect();
       if (rafId) cancelAnimationFrame(rafId);
       drawLoopRef.current = () => {};
     };
@@ -231,8 +252,8 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
   }, [curvePoints, normalizationEnabled]);
 
   return (
-    <div className="relative rounded-2xl bg-[#0A0809] border border-white/[0.08] overflow-hidden shadow-[inset_0_1px_12px_rgba(0,0,0,0.8)]">
-      <div className="flex items-center justify-between px-3.5 pt-2 text-[10px] font-mono uppercase tracking-wider text-[#8C8688]">
+    <div className="relative rounded-2xl bg-zinc-100/90 dark:bg-[#0A0809] border border-zinc-900/10 dark:border-white/[0.08] overflow-hidden shadow-[inset_0_1px_10px_rgba(0,0,0,0.06)] dark:shadow-[inset_0_1px_12px_rgba(0,0,0,0.8)]">
+      <div className="flex items-center justify-between px-3.5 pt-2 text-[10px] font-mono uppercase tracking-wider text-zinc-500 dark:text-[#8C8688]">
         <span>Frequency Curve &amp; Live Spectrum</span>
         <span>+12 / 0 / -12 dB</span>
       </div>

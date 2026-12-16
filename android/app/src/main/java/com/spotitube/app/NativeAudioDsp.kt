@@ -19,6 +19,7 @@ class NativeAudioDsp {
     private var bassBoost: BassBoost? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var lastAppliedJson: String = ""
+    private var appliedSuccessfully: Boolean = false
 
     companion object {
         private val KIDDWAVE_BAND_FREQS_HZ = doubleArrayOf(60.0, 230.0, 910.0, 3600.0, 14000.0)
@@ -50,10 +51,13 @@ class NativeAudioDsp {
 
     @Synchronized
     fun applySettingsJson(settingsJson: String) {
-        if (settingsJson.isBlank() || settingsJson.length > 1024 || settingsJson == lastAppliedJson) {
+        if (settingsJson.isBlank() || settingsJson.length > 1024) {
             return
         }
-        lastAppliedJson = settingsJson
+        val hasEffectInstance = equalizer != null || bassBoost != null || loudnessEnhancer != null
+        if (settingsJson == lastAppliedJson && appliedSuccessfully && hasEffectInstance) {
+            return
+        }
 
         val json = try {
             JSONObject(settingsJson)
@@ -74,10 +78,13 @@ class NativeAudioDsp {
 
         if (!enableNativeDsp) {
             disableEffects()
+            lastAppliedJson = settingsJson
+            appliedSuccessfully = true
             return
         }
 
         ensureInitialized()
+        var attachedAny = false
 
         val hasEqChange = targetDbs.any { abs(it) > 0.05 }
         try {
@@ -97,6 +104,7 @@ class NativeAudioDsp {
                 } else {
                     eq.enabled = false
                 }
+                attachedAny = true
             }
         } catch (_: Exception) {
             // Safe ignore on OEM devices restricting session 0 Equalizer
@@ -112,6 +120,7 @@ class NativeAudioDsp {
                 } else {
                     bb.enabled = false
                 }
+                attachedAny = true
             }
         } catch (_: Exception) {
         }
@@ -119,13 +128,21 @@ class NativeAudioDsp {
         try {
             loudnessEnhancer?.let { le ->
                 if (normalizationEnabled) {
-                    le.setTargetGain(360)
+                    le.setTargetGain(380)
                     le.enabled = true
                 } else {
                     le.enabled = false
                 }
+                attachedAny = true
             }
         } catch (_: Exception) {
+        }
+
+        if (attachedAny) {
+            lastAppliedJson = settingsJson
+            appliedSuccessfully = true
+        } else {
+            appliedSuccessfully = false
         }
     }
 

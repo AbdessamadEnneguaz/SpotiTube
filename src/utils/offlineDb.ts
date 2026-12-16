@@ -1,13 +1,18 @@
 import { OfflineTrackMetadata, Track } from '../types/music';
-import { resolveClientMirrorCandidates } from './clientAudioResolver';
-import { base64ToBytes, saveAudioBlobToDevice } from './deviceDownload';
+import { ClientMediaFormat, resolveClientMirrorCandidates } from './clientAudioResolver';
+import {
+  base64ToBytes,
+  buildSafeAudioFilename,
+  saveAudioBlobToDevice,
+  triggerSignedBackendDownload,
+} from './deviceDownload';
 import { buildSignedAudioUrl, createSignedHeaders } from './requestSignature';
 
 export const OFFLINE_DB_NAME = 'kiddwave_offline_db';
 export const OFFLINE_DB_VERSION = 1;
 export const OFFLINE_STORE_NAME = 'tracks';
 export const DOWNLOAD_CHUNK_BYTES = 524_288; // Matches backend 512KB /api/audio chunk limit
-export const MAX_OFFLINE_CHUNKS = 80; // Caps single track download at ~40MB
+export const MAX_OFFLINE_CHUNKS = 96; // Caps single track download at ~48MB
 
 export interface OfflineTrackRecord extends OfflineTrackMetadata {
   audioBlob: Blob;
@@ -21,10 +26,32 @@ export interface OfflineStorageStats {
   usageBytes: number | null;
 }
 
+export type DeviceDownloadChoiceFormat = 'audio' | 'mp3' | 'mp4';
+
 interface AndroidNativeFetchBridge {
-  fetchAudioBytesStart?: (videoId: string) => string;
+  fetchMediaBytesStart?: (videoId: string, format: string) => string;
+  fetchAudioBytesStart?: (videoId: string, format?: string) => string;
   readAudioBytesChunk?: (transferId: string, chunkIndex: number) => string;
   releaseAudioTransfer?: (transferId: string) => void;
+}
+
+export function buildTrackHintParams(
+  track?: Partial<Pick<Track, 'title' | 'artist' | 'durationSeconds'>> | null
+): Record<string, string> {
+  const params: Record<string, string> = {};
+  if (!track) return params;
+  const title = typeof track.title === 'string' ? track.title.trim().slice(0, 120) : '';
+  const artist = typeof track.artist === 'string' ? track.artist.trim().slice(0, 80) : '';
+  if (title) params.title = title;
+  if (artist) params.artist = artist;
+  if (
+    typeof track.durationSeconds === 'number' &&
+    Number.isFinite(track.durationSeconds) &&
+    track.durationSeconds > 0
+  ) {
+    params.dur = String(Math.round(track.durationSeconds));
+  }
+  return params;
 }
 
 /**
@@ -85,13 +112,25 @@ function openOfflineDatabase(): Promise<IDBDatabase> {
   });
 }
 
+type ProbeTarget = string | (Pick<Track, 'youtubeId'> & Partial<Pick<Track, 'title' | 'artist' | 'durationSeconds'>>);
+
 async function probeBackendAudioWithRetry(
-  youtubeId: string
+  target: ProbeTarget,
+  format: ClientMediaFormat = 'audio'
 ): Promise<{ available: boolean; mimeType?: string | null; rateLimited?: boolean } | null> {
+  const youtubeId = typeof target === 'string' ? target : target.youtubeId;
+  const hintParams = typeof target === 'string' ? {} : buildTrackHintParams(target);
+  const query = new URLSearchParams({
+    v: youtubeId,
+    probe: '1',
+    ...(format === 'mp4' ? { format: 'mp4' } : {}),
+    ...hintParams,
+  });
+
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const sigHeaders = await createSignedHeaders('/api/audio', youtubeId);
-      const probeRes = await fetch(`/api/audio?v=${encodeURIComponent(youtubeId)}&probe=1`, {
+      const probeRes = await fetch(`/api/audio?${query.toString()}`, {
         headers: sigHeaders,
         signal: AbortSignal.timeout(14000),
       });
@@ -110,36 +149,72 @@ async function probeBackendAudioWithRetry(
       // retry once if cold extraction timed out or transiently failed
     }
     if (attempt === 0) {
-      await new Promise((r) => setTimeout(r, 700));
+      await new Promise((r) => setTimeout(r, 500));
     }
   }
   return null;
 }
 
-async function fetchBackendCompleteAudioBlob(
-  youtubeId: string,
+async function fetchBackendAttachmentBlob(
+  track: Track,
+  format: 'mp3' | 'mp4' = 'mp3',
   onProgress?: (percent: number) => void
 ): Promise<{ blob: Blob; mimeType: string } | null> {
   try {
-    const probeJson = await probeBackendAudioWithRetry(youtubeId);
+    const defaultMime = format === 'mp4' ? 'video/mp4' : 'audio/mpeg';
+    const filename = buildSafeAudioFilename(track.title, track.artist, defaultMime);
+    const url = await buildSignedAudioUrl(track.youtubeId, Date.now(), {
+      download: '1',
+      format,
+      filename,
+      ...buildTrackHintParams(track),
+    });
+    onProgress?.(20);
+    const res = await fetch(url, { signal: AbortSignal.timeout(40000) });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size < 1024) return null;
+    onProgress?.(88);
+    return {
+      blob,
+      mimeType: res.headers.get('content-type') || blob.type || defaultMime,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchBackendCompleteAudioBlob(
+  track: ProbeTarget,
+  onProgress?: (percent: number) => void,
+  format: ClientMediaFormat = 'audio'
+): Promise<{ blob: Blob; mimeType: string } | null> {
+  const youtubeId = typeof track === 'string' ? track : track.youtubeId;
+  const hintParams = typeof track === 'string' ? {} : buildTrackHintParams(track);
+  try {
+    const probeJson = await probeBackendAudioWithRetry(track, format);
     if (!probeJson?.available) return null;
 
-    const mimeType = probeJson.mimeType || 'audio/mp4';
+    const mimeType = probeJson.mimeType || (format === 'mp4' ? 'video/mp4' : 'audio/mp4');
     const chunks: Blob[] = [];
     let offset = 0;
     let totalBytes: number | null = null;
+    const extraParams: Record<string, string> = {
+      ...hintParams,
+      ...(format === 'mp4' ? { format: 'mp4' } : {}),
+    };
 
     for (let iter = 0; iter < MAX_OFFLINE_CHUNKS; iter += 1) {
       let res: Response | null = null;
       for (let retry = 0; retry < 2; retry += 1) {
         // Freshly sign every chunk so long downloads never fail the ±120s window
-        const signedUrl = await buildSignedAudioUrl(youtubeId);
+        const signedUrl = await buildSignedAudioUrl(youtubeId, Date.now(), extraParams);
         try {
           const attemptRes = await fetch(signedUrl, {
             headers: {
               Range: buildChunkByteRange(offset, DOWNLOAD_CHUNK_BYTES),
             },
-            signal: AbortSignal.timeout(18000),
+            signal: AbortSignal.timeout(24000),
           });
           if (attemptRes.ok || attemptRes.status === 206) {
             res = attemptRes;
@@ -192,10 +267,11 @@ async function fetchBackendCompleteAudioBlob(
 
 async function fetchMirrorCompleteAudioBlob(
   youtubeId: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  format: ClientMediaFormat = 'audio'
 ): Promise<{ blob: Blob; mimeType: string } | null> {
   try {
-    const candidates = await resolveClientMirrorCandidates(youtubeId);
+    const candidates = await resolveClientMirrorCandidates(youtubeId, undefined, format);
     if (!candidates.length) return null;
 
     for (let i = 0; i < candidates.length; i += 1) {
@@ -211,10 +287,13 @@ async function fetchMirrorCompleteAudioBlob(
         onProgress?.(90);
         return {
           blob,
-          mimeType: blob.type || candidate.mimeType || 'audio/mp4',
+          mimeType:
+            blob.type ||
+            candidate.mimeType ||
+            (format === 'mp4' ? 'video/mp4' : 'audio/mp4'),
         };
       } catch {
-        // Try next candidate URL (e.g. if one googlevideo URL blocks CORS fetch)
+        // Try next candidate URL
       }
     }
     return null;
@@ -223,9 +302,25 @@ async function fetchMirrorCompleteAudioBlob(
   }
 }
 
+function hasAndroidNativeFetchBridge(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as {
+    KiddwaveAndroid?: AndroidNativeFetchBridge;
+    SpotiTubeAndroid?: AndroidNativeFetchBridge;
+  };
+  const bridge = w.KiddwaveAndroid || w.SpotiTubeAndroid;
+  return Boolean(
+    bridge &&
+      typeof bridge.readAudioBytesChunk === 'function' &&
+      (typeof bridge.fetchMediaBytesStart === 'function' ||
+        typeof bridge.fetchAudioBytesStart === 'function')
+  );
+}
+
 async function fetchAndroidNativeAudioBlob(
   youtubeId: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  format: ClientMediaFormat = 'audio'
 ): Promise<{ blob: Blob; mimeType: string } | null> {
   if (typeof window === 'undefined') return null;
   const w = window as unknown as {
@@ -235,8 +330,9 @@ async function fetchAndroidNativeAudioBlob(
   const bridge = w.KiddwaveAndroid || w.SpotiTubeAndroid;
   if (
     !bridge ||
-    typeof bridge.fetchAudioBytesStart !== 'function' ||
-    typeof bridge.readAudioBytesChunk !== 'function'
+    typeof bridge.readAudioBytesChunk !== 'function' ||
+    (typeof bridge.fetchMediaBytesStart !== 'function' &&
+      typeof bridge.fetchAudioBytesStart !== 'function')
   ) {
     return null;
   }
@@ -244,7 +340,10 @@ async function fetchAndroidNativeAudioBlob(
   let transferId = '';
   try {
     onProgress?.(20);
-    const metaRaw = bridge.fetchAudioBytesStart(youtubeId);
+    const metaRaw =
+      typeof bridge.fetchMediaBytesStart === 'function'
+        ? bridge.fetchMediaBytesStart(youtubeId, format)
+        : bridge.fetchAudioBytesStart!(youtubeId, format);
     if (!metaRaw) return null;
     const meta = JSON.parse(metaRaw) as {
       ok?: boolean;
@@ -257,7 +356,7 @@ async function fetchAndroidNativeAudioBlob(
     }
 
     transferId = meta.transferId;
-    const mimeType = meta.mimeType || 'audio/mp4';
+    const mimeType = meta.mimeType || (format === 'mp4' ? 'video/mp4' : 'audio/mp4');
     const parts: BlobPart[] = [];
     for (let i = 0; i < meta.chunkCount; i += 1) {
       const b64 = bridge.readAudioBytesChunk(transferId, i);
@@ -303,29 +402,76 @@ async function fetchCoverBlobSafe(track: Track): Promise<Blob | null> {
   return null;
 }
 
+async function persistOfflineRecord(
+  track: Track,
+  audioBlob: Blob,
+  mimeType: string
+): Promise<OfflineTrackMetadata> {
+  const coverBlob = await fetchCoverBlobSafe(track);
+  const record: OfflineTrackRecord = {
+    youtubeId: track.youtubeId,
+    track,
+    audioBlob,
+    mimeType,
+    coverBlob,
+    sizeBytes: audioBlob.size,
+    coverSizeBytes: coverBlob ? coverBlob.size : 0,
+    savedAt: Date.now(),
+  };
+
+  const db = await openOfflineDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(OFFLINE_STORE_NAME, 'readwrite');
+    tx.objectStore(OFFLINE_STORE_NAME).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Failed to write offline track'));
+  });
+  db.close();
+
+  return {
+    youtubeId: record.youtubeId,
+    track: record.track,
+    mimeType: record.mimeType,
+    sizeBytes: record.sizeBytes,
+    coverSizeBytes: record.coverSizeBytes,
+    savedAt: record.savedAt,
+  };
+}
+
 export async function obtainTrackAudioBlob(
   track: Track,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  format: ClientMediaFormat = 'audio'
 ): Promise<{ blob: Blob; mimeType: string }> {
   if (!track || !track.youtubeId) {
     throw new Error('Track has no valid media ID.');
   }
 
-  // Reuse already-cached IndexedDB audio blob immediately when present
-  const existing = await getOfflineTrackRecord(track.youtubeId);
-  if (existing && existing.audioBlob && existing.audioBlob.size > 1024) {
-    onProgress?.(90);
-    return {
-      blob: existing.audioBlob,
-      mimeType: existing.mimeType || existing.audioBlob.type || 'audio/mp4',
-    };
+  // Reuse already-cached IndexedDB audio blob immediately for audio requests
+  if (format === 'audio') {
+    const existing = await getOfflineTrackRecord(track.youtubeId);
+    if (existing && existing.audioBlob && existing.audioBlob.size > 1024) {
+      onProgress?.(90);
+      return {
+        blob: existing.audioBlob,
+        mimeType: existing.mimeType || existing.audioBlob.type || 'audio/mp4',
+      };
+    }
   }
 
   onProgress?.(5);
-  const downloaded =
-    (await fetchBackendCompleteAudioBlob(track.youtubeId, onProgress)) ||
-    (await fetchMirrorCompleteAudioBlob(track.youtubeId, onProgress)) ||
-    (await fetchAndroidNativeAudioBlob(track.youtubeId, onProgress));
+  let downloaded: { blob: Blob; mimeType: string } | null = null;
+  if (hasAndroidNativeFetchBridge()) {
+    downloaded = await fetchAndroidNativeAudioBlob(track.youtubeId, onProgress, format);
+  }
+  if (!downloaded) {
+    downloaded =
+      (await fetchBackendCompleteAudioBlob(track, onProgress, format)) ||
+      (await fetchMirrorCompleteAudioBlob(track.youtubeId, onProgress, format)) ||
+      (hasAndroidNativeFetchBridge()
+        ? null
+        : await fetchAndroidNativeAudioBlob(track.youtubeId, onProgress, format));
+  }
 
   if (!downloaded) {
     throw new Error(
@@ -343,7 +489,6 @@ export async function saveTrackOffline(
     throw new Error('Track has no valid media ID.');
   }
 
-  // Return existing record immediately if already saved
   const existing = await getOfflineTrackRecord(track.youtubeId);
   if (existing && existing.audioBlob && existing.audioBlob.size > 1024) {
     onProgress?.(100);
@@ -357,47 +502,72 @@ export async function saveTrackOffline(
     };
   }
 
-  const downloaded = await obtainTrackAudioBlob(track, onProgress);
-
-  const coverBlob = await fetchCoverBlobSafe(track);
-  onProgress?.(98);
-
-  const record: OfflineTrackRecord = {
-    youtubeId: track.youtubeId,
-    track,
-    audioBlob: downloaded.blob,
-    mimeType: downloaded.mimeType,
-    coverBlob,
-    sizeBytes: downloaded.blob.size,
-    coverSizeBytes: coverBlob ? coverBlob.size : 0,
-    savedAt: Date.now(),
-  };
-
-  const db = await openOfflineDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(OFFLINE_STORE_NAME, 'readwrite');
-    tx.objectStore(OFFLINE_STORE_NAME).put(record);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error || new Error('Failed to write offline track'));
-  });
-  db.close();
-
+  const downloaded = await obtainTrackAudioBlob(track, onProgress, 'audio');
+  onProgress?.(95);
+  const meta = await persistOfflineRecord(track, downloaded.blob, downloaded.mimeType);
   onProgress?.(100);
-  return {
-    youtubeId: record.youtubeId,
-    track: record.track,
-    mimeType: record.mimeType,
-    sizeBytes: record.sizeBytes,
-    coverSizeBytes: record.coverSizeBytes,
-    savedAt: record.savedAt,
-  };
+  return meta;
 }
 
 export async function downloadTrackToDevice(
   track: Track,
-  onProgress?: (percent: number) => void
-): Promise<{ filename: string; target: 'android_downloads' | 'browser_download'; sizeBytes: number }> {
-  const downloaded = await obtainTrackAudioBlob(track, onProgress);
+  onProgress?: (percent: number) => void,
+  format: DeviceDownloadChoiceFormat = 'mp3'
+): Promise<{
+  filename: string;
+  target: 'android_downloads' | 'browser_download';
+  sizeBytes: number;
+  savedOffline: boolean;
+}> {
+  if (!track || !track.youtubeId) {
+    throw new Error('Track has no valid media ID.');
+  }
+
+  const streamFormat: ClientMediaFormat = format === 'mp4' ? 'mp4' : 'audio';
+
+  let downloaded: { blob: Blob; mimeType: string } | null = null;
+  if (hasAndroidNativeFetchBridge()) {
+    downloaded = await fetchAndroidNativeAudioBlob(track.youtubeId, onProgress, streamFormat);
+  }
+
+  if (!downloaded && (format === 'mp3' || format === 'mp4')) {
+    downloaded = await fetchBackendAttachmentBlob(track, format, onProgress);
+  }
+
+  if (!downloaded) {
+    try {
+      downloaded = await obtainTrackAudioBlob(track, onProgress, streamFormat);
+    } catch (blobErr) {
+      // Final fallback in standard browser: signed /api/audio?download=1 attachment trigger
+      const directFormat = format === 'mp4' ? 'mp4' : format === 'mp3' ? 'mp3' : 'm4a';
+      const probe = await probeBackendAudioWithRetry(track, streamFormat);
+      if (probe?.available) {
+        const direct = await triggerSignedBackendDownload(track, directFormat);
+        onProgress?.(100);
+        return {
+          ...direct,
+          sizeBytes: 0,
+          savedOffline: false,
+        };
+      }
+      throw blobErr;
+    }
+  }
+
+  // Whenever the user downloads Audio to their device, also store it in the Offline Vault automatically
+  let savedOffline = false;
+  if (streamFormat === 'audio') {
+    try {
+      const existing = await getOfflineTrackRecord(track.youtubeId);
+      if (!existing) {
+        await persistOfflineRecord(track, downloaded.blob, downloaded.mimeType);
+      }
+      savedOffline = true;
+    } catch {
+      savedOffline = false;
+    }
+  }
+
   const saved = await saveAudioBlobToDevice(
     downloaded.blob,
     track,
@@ -407,6 +577,7 @@ export async function downloadTrackToDevice(
   return {
     ...saved,
     sizeBytes: downloaded.blob.size,
+    savedOffline,
   };
 }
 

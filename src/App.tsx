@@ -9,6 +9,13 @@ import { SplashScreen } from './components/SplashScreen';
 import { ApkUpdateBanner } from './components/ApkUpdateBanner';
 import { ToastCenter } from './components/ToastCenter';
 import { HomePage } from './pages/HomePage';
+import studioWomanBg from './assets/images/bg_woman_headphones_music_1797448304062.jpg';
+import {
+  AppThemeMode,
+  applyThemeModeToDocument,
+  loadThemeMode,
+  saveThemeMode,
+} from './utils/theme';
 import {
   CURATED_TRACKS,
   PLAYLISTS,
@@ -167,6 +174,39 @@ const PageLoader: React.FC = () => (
 );
 
 export default function App() {
+  // Dual-theme (Light / Dark) state persisted in localStorage
+  const [themeMode, setThemeMode] = useState<AppThemeMode>(() => loadThemeMode());
+  const [studioBgFailed, setStudioBgFailed] = useState(false);
+
+  useEffect(() => {
+    applyThemeModeToDocument(themeMode);
+    saveThemeMode(themeMode);
+  }, [themeMode]);
+
+  const handleToggleTheme = useCallback(() => {
+    setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  // Interactive Your Library Drawer states (Desktop collapsible + Mobile swipeable)
+  const [isDesktopLibraryOpen, setIsDesktopLibraryOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return window.localStorage.getItem('kiddwave_library_open') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [isMobileLibraryOpen, setIsMobileLibraryOpen] = useState(false);
+  const leftEdgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('kiddwave_library_open', isDesktopLibraryOpen ? '1' : '0');
+    } catch {
+      // ignore storage restriction
+    }
+  }, [isDesktopLibraryOpen]);
+
   // Animated Splash Screen (once per session, skipped automatically if ?autostart=1)
   const [showSplash, setShowSplash] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -653,7 +693,8 @@ export default function App() {
   const [downloadChoiceTrack, setDownloadChoiceTrack] = useState<Track | null>(null);
   const [downloadChoiceMode, setDownloadChoiceMode] = useState<DownloadChoiceMode>(null);
   const [downloadChoiceError, setDownloadChoiceError] = useState<string | null>(null);
-  const [deviceDownloadedIds, setDeviceDownloadedIds] = useState<Set<string>>(() => new Set());
+  const [deviceDownloadedMp3Ids, setDeviceDownloadedMp3Ids] = useState<Set<string>>(() => new Set());
+  const [deviceDownloadedMp4Ids, setDeviceDownloadedMp4Ids] = useState<Set<string>>(() => new Set());
 
   const hasOpenModalOrDrawer =
     Boolean(downloadChoiceTrack) ||
@@ -974,96 +1015,77 @@ export default function App() {
     setDownloadChoiceTrack(track);
   }, []);
 
-  const handleSaveTrackOffline = useCallback(
-    async (track: Track) => {
+  const handleDownloadTrackFormat = useCallback(
+    async (track: Track, format: 'mp3' | 'mp4') => {
       if (!track?.youtubeId) return;
-      if (isOfflineMode) {
-        const msg = 'Connect to the internet to download tracks for offline listening.';
+      if (isOfflineMode && (format === 'mp4' || !offlineSavedIds.has(track.youtubeId))) {
+        const msg = 'Connectez-vous à Internet pour télécharger ce titre.';
         setDownloadChoiceError(msg);
-        pushToast({ title: 'Offline Connection Required', subtitle: msg, variant: 'warning' });
+        pushToast({ title: 'Connexion requise', subtitle: msg, variant: 'warning' });
         return;
       }
 
       setDownloadChoiceError(null);
-      setDownloadChoiceMode('app');
+      setDownloadChoiceMode(format);
       setDownloadProgressMap((prev) => ({ ...prev, [track.youtubeId]: 5 }));
       try {
-        await saveTrackOffline(track, (pct) => {
-          setDownloadProgressMap((prev) => ({ ...prev, [track.youtubeId]: pct }));
-        });
-        setCachedTrackEntries((prev) => {
-          const updated = recordTrackPlay(prev, track);
-          saveCachedTrackEntries(updated);
-          return updated;
-        });
-        void syncTrackToServiceWorkerCache(track);
-        await refreshOfflineLibrary();
-        pushToast({
-          title: `Saved "${track.title}" Offline`,
-          subtitle: 'Ready to play inside App without internet',
-          variant: 'offline',
-          thumbnail: track.thumbnail,
-          actionLabel: 'Open Vault',
-          actionId: 'open_vault',
-        });
-        dispatchSystemAlertNotification(
-          'Saved Offline · Kiddwave',
-          `"${track.title}" by ${track.artist} is ready in your App Vault.`
+        const saved = await downloadTrackToDevice(
+          track,
+          (pct) => {
+            setDownloadProgressMap((prev) => ({ ...prev, [track.youtubeId]: pct }));
+          },
+          format
         );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to save track offline.';
-        setDownloadChoiceError(msg);
-        pushToast({ title: 'Offline Save Failed', subtitle: msg, variant: 'warning' });
-      } finally {
-        setDownloadChoiceMode(null);
-        setDownloadProgressMap((prev) => {
-          const copy = { ...prev };
-          delete copy[track.youtubeId];
-          return copy;
-        });
-      }
-    },
-    [isOfflineMode, pushToast, refreshOfflineLibrary]
-  );
 
-  const handleDownloadTrackToDevice = useCallback(
-    async (track: Track) => {
-      if (!track?.youtubeId) return;
-      if (isOfflineMode && !offlineSavedIds.has(track.youtubeId)) {
-        const msg = 'Connect to the internet to download tracks not yet saved in your App Vault.';
-        setDownloadChoiceError(msg);
-        pushToast({ title: 'Offline Connection Required', subtitle: msg, variant: 'warning' });
-        return;
-      }
+        if (format === 'mp3') {
+          setDeviceDownloadedMp3Ids((prev) => {
+            const next = new Set(prev);
+            next.add(track.youtubeId);
+            return next;
+          });
+          if (saved.savedOffline) {
+            setCachedTrackEntries((prev) => {
+              const updated = recordTrackPlay(prev, track);
+              saveCachedTrackEntries(updated);
+              return updated;
+            });
+            void syncTrackToServiceWorkerCache(track);
+            await refreshOfflineLibrary();
+          }
+        } else {
+          setDeviceDownloadedMp4Ids((prev) => {
+            const next = new Set(prev);
+            next.add(track.youtubeId);
+            return next;
+          });
+        }
 
-      setDownloadChoiceError(null);
-      setDownloadChoiceMode('device');
-      setDownloadProgressMap((prev) => ({ ...prev, [track.youtubeId]: 5 }));
-      try {
-        const saved = await downloadTrackToDevice(track, (pct) => {
-          setDownloadProgressMap((prev) => ({ ...prev, [track.youtubeId]: pct }));
-        });
-        setDeviceDownloadedIds((prev) => {
-          const next = new Set(prev);
-          next.add(track.youtubeId);
-          return next;
-        });
         pushToast({
-          title: saved.target === 'android_downloads' ? 'Saved to Phone Storage' : 'Audio File Downloaded',
+          title:
+            format === 'mp4'
+              ? 'Vidéo MP4 téléchargée'
+              : saved.target === 'android_downloads'
+                ? 'Audio téléchargé sur téléphone'
+                : 'Téléchargement terminé',
           subtitle: saved.filename,
           variant: 'offline',
           thumbnail: track.thumbnail,
+          actionLabel: format === 'mp3' && saved.savedOffline ? 'Hors-ligne' : undefined,
+          actionId: format === 'mp3' && saved.savedOffline ? 'open_vault' : undefined,
         });
         if (saved.target !== 'android_downloads') {
           dispatchSystemAlertNotification(
-            'Downloaded · Kiddwave',
-            `"${saved.filename}" saved to your device.`
+            'Téléchargé · Kiddwave',
+            `"${saved.filename}" installé sur votre appareil.`
           );
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to download audio file right now.';
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Téléchargement indisponible pour ce titre pour le moment.';
         setDownloadChoiceError(msg);
-        pushToast({ title: 'Device Download Failed', subtitle: msg, variant: 'warning' });
+        pushToast({ title: 'Échec du téléchargement', subtitle: msg, variant: 'warning' });
       } finally {
         setDownloadChoiceMode(null);
         setDownloadProgressMap((prev) => {
@@ -1073,14 +1095,14 @@ export default function App() {
         });
       }
     },
-    [isOfflineMode, offlineSavedIds, pushToast]
+    [isOfflineMode, offlineSavedIds, pushToast, refreshOfflineLibrary]
   );
 
   const handleDeleteOfflineTrack = useCallback(
     async (youtubeId: string) => {
       await deleteOfflineTrack(youtubeId);
       await refreshOfflineLibrary();
-      pushToast({ title: 'Removed from Offline Vault', variant: 'info' });
+      pushToast({ title: 'Retiré du stockage hors-ligne', variant: 'info' });
     },
     [pushToast, refreshOfflineLibrary]
   );
@@ -1088,14 +1110,14 @@ export default function App() {
   const handleClearAllOffline = useCallback(async () => {
     await clearAllOfflineTracks();
     await refreshOfflineLibrary();
-    setOfflineNotice('Cleared all downloaded offline audio');
+    setOfflineNotice('Stockage hors-ligne vidé');
   }, [refreshOfflineLibrary]);
 
   const handleSavePlaylistOffline = useCallback(
     async (playlist: Playlist) => {
       if (!playlist?.tracks?.length) return;
       if (isOfflineMode) {
-        setOfflineNotice('Connect to the internet to download playlists.');
+        setOfflineNotice('Connectez-vous à Internet pour tout télécharger.');
         return;
       }
       setIsSavingPlaylistOffline(true);
@@ -1114,7 +1136,7 @@ export default function App() {
             savedCount += 1;
             await refreshOfflineLibrary();
           } catch {
-            // Continue saving remaining tracks if a single video lacks downloadable audio
+            // Continue saving remaining tracks if a single stream fails
           } finally {
             setDownloadProgressMap((prev) => {
               const copy = { ...prev };
@@ -1123,7 +1145,7 @@ export default function App() {
             });
           }
         }
-        setOfflineNotice(`Saved ${savedCount}/${playlist.tracks.length} tracks from "${playlist.name}" offline`);
+        setOfflineNotice(`${savedCount}/${playlist.tracks.length} titres téléchargés depuis "${playlist.name}"`);
       } finally {
         setIsSavingPlaylistOffline(false);
       }
@@ -1586,16 +1608,62 @@ export default function App() {
   }, []);
 
   return (
-    <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-[#050506] text-[#F4F1F1] font-sans antialiased">
+    <div
+      onTouchStart={(e) => {
+        if (typeof window !== 'undefined' && window.innerWidth >= 768) return;
+        const touch = e.touches[0];
+        if (touch && touch.clientX <= 30 && !isMobileLibraryOpen) {
+          leftEdgeSwipeRef.current = { x: touch.clientX, y: touch.clientY };
+        } else {
+          leftEdgeSwipeRef.current = null;
+        }
+      }}
+      onTouchEnd={(e) => {
+        const start = leftEdgeSwipeRef.current;
+        leftEdgeSwipeRef.current = null;
+        if (!start) return;
+        const touch = e.changedTouches[0];
+        if (!touch) return;
+        const dx = touch.clientX - start.x;
+        const dy = Math.abs(touch.clientY - start.y);
+        if (dx >= 42 && dx > dy * 1.4) {
+          setIsMobileLibraryOpen(true);
+        }
+      }}
+      className="relative flex flex-col h-[100dvh] w-full overflow-hidden bg-[#F5F0F1] dark:bg-[#050506] text-[#161012] dark:text-[#F4F1F1] font-sans antialiased transition-colors duration-300"
+    >
+      {/* Full-Site Atmospheric Studio Headphones Backdrop */}
+      <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
+        {!studioBgFailed && (
+          <img
+            src={studioWomanBg}
+            alt=""
+            referrerPolicy="no-referrer"
+            loading="eager"
+            onError={() => setStudioBgFailed(true)}
+            className="w-full h-full object-cover object-[70%_18%] scale-[1.03] opacity-85 dark:opacity-82 transition-opacity duration-500 select-none"
+          />
+        )}
+        <div className="absolute inset-0 bg-gradient-to-br from-[#FAF6F7]/72 via-[#F5EAEC]/58 to-[#EDD5DA]/48 dark:from-[#070506]/62 dark:via-[#090607]/44 dark:to-[#24080C]/36 transition-colors duration-300" />
+        <div
+          className="absolute inset-0 transition-opacity duration-700"
+          style={{
+            backgroundImage: `radial-gradient(ellipse 85% 55% at 70% 18%, rgba(${albumPalette.rgbTuple}, ${currentTrack ? '0.26' : '0.14'}) 0%, transparent 72%)`,
+          }}
+        />
+      </div>
+
       {showSplash && <SplashScreen onComplete={handleSplashComplete} />}
 
-      {/* Full-Width Spotify-Style Top Header */}
+      {/* Full-Width Studio Glass Top Header */}
       <Header
         currentView={currentView}
         canGoBack={canGoBack}
         searchQuery={searchQuery}
         recentSearches={recentSearches}
         isOfflineMode={isOfflineMode}
+        themeMode={themeMode}
+        onToggleTheme={handleToggleTheme}
         onSearchChange={(q) => {
           setSearchQuery(q);
           if (currentView !== 'search' && q.trim()) {
@@ -1618,9 +1686,9 @@ export default function App() {
         onBack={handleBack}
       />
 
-      {/* Application Workspace: Dedicated Library Left Panel + Rounded Main Content Viewport */}
-      <div className="flex flex-1 min-h-0 gap-0 md:gap-2 md:px-2 md:pb-2 overflow-hidden bg-[#050506]">
-        {/* Dedicated Your Library Left Panel */}
+      {/* Application Workspace: Interactive Library Drawer + Frosted Content Viewport */}
+      <div className="relative z-10 flex flex-1 min-h-0 gap-0 md:px-2.5 md:pb-2 overflow-hidden bg-transparent">
+        {/* Interactive Your Library Drawer (Swipeable & Collapsible) */}
         <Sidebar
           currentView={currentView}
           selectedPlaylistId={selectedPlaylistId}
@@ -1629,6 +1697,10 @@ export default function App() {
           offlineTracks={offlineTracks}
           cachedTrackEntries={cachedTrackEntries}
           currentTrack={currentTrack}
+          isDesktopOpen={isDesktopLibraryOpen}
+          onDesktopOpenChange={setIsDesktopLibraryOpen}
+          isMobileOpen={isMobileLibraryOpen}
+          onMobileOpenChange={setIsMobileLibraryOpen}
           onNavigate={handleNavigate}
           onOpenOfflineVault={handleOpenOfflineVault}
           onSelectPlaylist={handleOpenPlaylist}
@@ -1641,11 +1713,11 @@ export default function App() {
           onOpenCreatePlaylist={() => setIsCreatePlaylistOpen(true)}
         />
 
-        {/* Central Content Viewport with Living Album-Art Ambient Glow */}
+        {/* Central Content Viewport with Frosted Studio Glass */}
         <div
-          className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#09090b] md:border md:border-white/[0.06] md:rounded-xl overflow-hidden relative transition-colors duration-700"
+          className="flex-1 min-w-0 min-h-0 flex flex-col bg-white/46 dark:bg-[#09090b]/42 backdrop-blur-md md:border md:border-zinc-900/10 dark:md:border-white/[0.09] md:rounded-2xl overflow-hidden relative transition-colors duration-500 shadow-[0_18px_48px_-20px_rgba(0,0,0,0.35)]"
           style={{
-            backgroundImage: `radial-gradient(ellipse 92% 46% at 50% 0%, rgba(${albumPalette.rgbTuple}, ${currentTrack ? '0.32' : '0.18'}) 0%, rgba(9, 9, 11, 0) 74%)`,
+            backgroundImage: `radial-gradient(ellipse 92% 46% at 50% 0%, rgba(${albumPalette.rgbTuple}, ${currentTrack ? '0.26' : '0.14'}) 0%, transparent 74%)`,
           }}
         >
           {showApkUpdateBanner && apkUpdateManifest && androidApkEnv.installedVersion && (
@@ -1672,7 +1744,10 @@ export default function App() {
                   likedCount={likedTrackIds.size}
                   currentTrack={currentTrack}
                   isPlaying={isPlaying}
+                  currentTime={currentTime}
+                  duration={duration}
                   cachedYoutubeIds={cachedYoutubeIds}
+                  offlineSavedIds={offlineSavedIds}
                   isOfflineMode={isOfflineMode}
                   countriesCount={WORLD_COUNTRY_PRESETS.length}
                   onNavigatePage={handleNavigate}
@@ -1684,6 +1759,10 @@ export default function App() {
                   onOpenPlaylist={handleOpenPlaylist}
                   onOpenOfflineVault={handleOpenOfflineVault}
                   onOpenAudioSettings={() => setIsAudioSettingsOpen(true)}
+                  onOpenLyrics={() => setIsLyricsOpen(true)}
+                  onPrevious={handlePrevious}
+                  onNext={handleNext}
+                  onSaveOffline={handleRequestDownloadOptions}
                   onSelectArtist={handleSelectRecentSearch}
                   onInspectTrack={handleInspectTrack}
                   onPlayToggleTrack={handlePlayToggleTrack}
@@ -1946,6 +2025,13 @@ export default function App() {
             onChange={setAudioSettings}
             runtimeStatus={audioRuntimeStatus}
             isPlaying={isPlaying}
+            volume={volume}
+            isMuted={isMuted}
+            onVolumeChange={(val) => {
+              setVolume(val);
+              if (val > 0 && isMuted) setIsMuted(false);
+            }}
+            onToggleMute={() => setIsMuted((prev) => !prev)}
             onNotify={(title, subtitle) =>
               pushToast({ title, subtitle, variant: 'eq' })
             }
@@ -2066,7 +2152,12 @@ export default function App() {
 
       <MobileNav
         currentView={currentView}
-        onNavigate={handleNavigate}
+        isLibraryDrawerOpen={isMobileLibraryOpen}
+        onNavigate={(view) => {
+          setIsMobileLibraryOpen(false);
+          handleNavigate(view);
+        }}
+        onToggleLibraryDrawer={() => setIsMobileLibraryOpen((prev) => !prev)}
         onOpenCreatePlaylist={() => setIsCreatePlaylistOpen(true)}
       />
 
@@ -2097,7 +2188,8 @@ export default function App() {
             }
             activeMode={downloadChoiceMode}
             progress={downloadProgressMap[downloadChoiceTrack.youtubeId] ?? null}
-            deviceSavedDone={deviceDownloadedIds.has(downloadChoiceTrack.youtubeId)}
+            deviceMp3Done={deviceDownloadedMp3Ids.has(downloadChoiceTrack.youtubeId)}
+            deviceMp4Done={deviceDownloadedMp4Ids.has(downloadChoiceTrack.youtubeId)}
             errorMessage={downloadChoiceError}
             onClose={() => {
               if (!downloadChoiceMode) {
@@ -2105,8 +2197,8 @@ export default function App() {
                 setDownloadChoiceError(null);
               }
             }}
-            onSaveToApp={handleSaveTrackOffline}
-            onSaveToDevice={handleDownloadTrackToDevice}
+            onDownloadMp3={(t) => handleDownloadTrackFormat(t, 'mp3')}
+            onDownloadMp4={(t) => handleDownloadTrackFormat(t, 'mp4')}
             onRemoveFromApp={handleDeleteOfflineTrack}
           />
         </Suspense>

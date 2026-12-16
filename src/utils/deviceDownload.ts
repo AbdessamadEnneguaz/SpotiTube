@@ -1,4 +1,5 @@
 import { Track } from '../types/music';
+import { buildSignedAudioUrl } from './requestSignature';
 
 export interface AndroidDeviceDownloadBridge {
   beginDeviceDownload?: (
@@ -21,6 +22,7 @@ const ANDROID_CHUNK_BYTES = 196_608; // 192KB binary -> ~262KB Base64, safe unde
 
 export function getExtensionForMimeType(mimeType?: string | null): string {
   const clean = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (clean === 'video/mp4' || clean === 'video/m4v') return 'mp4';
   if (clean === 'audio/mpeg' || clean === 'audio/mp3') return 'mp3';
   if (clean === 'audio/webm' || clean === 'video/webm') return 'webm';
   if (clean === 'audio/ogg' || clean === 'application/ogg') return 'ogg';
@@ -88,6 +90,39 @@ export function isAndroidDeviceDownloadAvailable(): boolean {
       typeof bridge.appendDeviceDownloadChunk === 'function' &&
       typeof bridge.finishDeviceDownload === 'function'
   );
+}
+
+export async function triggerSignedBackendDownload(
+  track: Pick<Track, 'title' | 'artist' | 'youtubeId'> & { durationSeconds?: number },
+  format: 'mp3' | 'm4a' | 'mp4' = 'mp3'
+): Promise<{ filename: string; target: 'browser_download' }> {
+  if (typeof document === 'undefined' || !track.youtubeId) {
+    throw new Error('Direct download unavailable in this environment.');
+  }
+  const mime = format === 'mp4' ? 'video/mp4' : format === 'mp3' ? 'audio/mpeg' : 'audio/mp4';
+  const filename = buildSafeAudioFilename(track.title, track.artist, mime);
+  const extraParams: Record<string, string> = {
+    download: '1',
+    format,
+    filename,
+  };
+  if (track.title) extraParams.title = track.title.slice(0, 120);
+  if (track.artist) extraParams.artist = track.artist.slice(0, 80);
+  if (track.durationSeconds && track.durationSeconds > 0) {
+    extraParams.dur = String(Math.round(track.durationSeconds));
+  }
+
+  const signedUrl = await buildSignedAudioUrl(track.youtubeId, Date.now(), extraParams);
+
+  const anchor = document.createElement('a');
+  anchor.href = signedUrl;
+  anchor.download = filename;
+  anchor.rel = 'noopener';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  return { filename, target: 'browser_download' };
 }
 
 export async function saveAudioBlobToDevice(

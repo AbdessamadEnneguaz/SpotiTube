@@ -233,16 +233,28 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
   useEffect(() => {
     audioSettingsRef.current = audioSettings;
     sharedAudioEngine.applySettings(audioSettings);
+    sharedAudioEngine.setMasterVolume(volumeRef.current, isMutedRef.current);
     syncRuntimeAudioStatusAndAndroidBridge();
   }, [audioSettings]);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
+    if (isPlaying) {
+      sharedAudioEngine.resume();
+      syncRuntimeAudioStatusAndAndroidBridge();
+      const timer = window.setTimeout(() => {
+        if (isPlayingRef.current) {
+          syncRuntimeAudioStatusAndAndroidBridge();
+        }
+      }, 450);
+      return () => window.clearTimeout(timer);
+    }
   }, [isPlaying]);
 
   useEffect(() => {
     volumeRef.current = volume;
     isMutedRef.current = isMuted;
+    sharedAudioEngine.setMasterVolume(volume, isMuted);
   }, [volume, isMuted]);
 
   useEffect(() => {
@@ -301,13 +313,14 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
     if (!el) return;
     sharedAudioEngine.attachDeck(el, gain);
     sharedAudioEngine.applySettings(audioSettingsRef.current);
+    sharedAudioEngine.setMasterVolume(volumeRef.current, isMutedRef.current);
     sharedAudioEngine.resume();
   };
 
   // Resolves a fresh playable URL for any track: Offline IndexedDB blob -> Backend /api/audio -> Client mirrors
   const resolveNativeStreamForTrack = async (
     track: Track,
-    probeTimeoutMs = 1800
+    probeTimeoutMs = 4200
   ): Promise<CachedStreamEntry | null> => {
     if (!track || !track.youtubeId) return null;
 
@@ -333,18 +346,29 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
 
     // 2. Signed backend /api/audio probe
     try {
+      const hintParams: Record<string, string> = {};
+      if (track.title) hintParams.title = track.title.slice(0, 120);
+      if (track.artist) hintParams.artist = track.artist.slice(0, 80);
+      if (track.durationSeconds && track.durationSeconds > 0) {
+        hintParams.dur = String(Math.round(track.durationSeconds));
+      }
+      const probeQuery = new URLSearchParams({
+        v: track.youtubeId,
+        probe: '1',
+        ...hintParams,
+      });
       const sigHeaders = await createSignedHeaders('/api/audio', track.youtubeId);
       const probeRes = await fetch(
-        `/api/audio?v=${encodeURIComponent(track.youtubeId)}&probe=1`,
+        `/api/audio?${probeQuery.toString()}`,
         {
           headers: sigHeaders,
-          signal: AbortSignal.timeout(probeTimeoutMs),
+          signal: AbortSignal.timeout(Math.max(probeTimeoutMs, 6500)),
         }
       );
       if (probeRes.ok) {
         const probeData = await probeRes.json();
         if (probeData?.available) {
-          const signedUrl = await buildSignedAudioUrl(track.youtubeId);
+          const signedUrl = await buildSignedAudioUrl(track.youtubeId, Date.now(), hintParams);
           return { url: signedUrl, signedAtMs: Date.now(), isBlob: false };
         }
       }
@@ -1343,7 +1367,7 @@ export const YouTubePlayerEmbed: React.FC<YouTubePlayerEmbedProps> = ({
       // Start immediately via pre-warmed YouTube IFrame at 0ms while probing native stream in background
       startOrLoadYouTubeIFrame(currentTrack, 0);
 
-      const resolved = await resolveNativeStreamForTrack(currentTrack, 1600);
+      const resolved = await resolveNativeStreamForTrack(currentTrack, 4200);
       if (
         cancelled ||
         seq !== activeProbeSeqRef.current ||

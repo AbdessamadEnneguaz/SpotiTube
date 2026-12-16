@@ -2,29 +2,30 @@ import React from 'react';
 
 interface KiddwaveLogoProps {
   size?: number;
+  variant?: 'emblem' | 'crest';
   className?: string;
 }
 
 /**
- * Transparent-background Kiddwave Wave Emblem SVG:
+ * Transparent-background Kiddwave Wave Emblem SVG or styled Crest Medallion:
  * Side rounded red equalizer bars + 3D folded crimson & obsidian-metallic "W" wave ribbon.
- * Designed to render sharply on dark obsidian (#09090b / #070607) backgrounds with zero box.
  */
 export const KiddwaveLogo: React.FC<KiddwaveLogoProps> = ({
   size = 34,
+  variant = 'emblem',
   className = '',
 }) => {
   const uid = React.useId().replace(/:/g, '');
   const width = Math.round(size * 1.72);
 
-  return (
+  const svg = (
     <svg
       width={width}
       height={size}
       viewBox="0 0 220 120"
       fill="none"
       aria-hidden="true"
-      className={className}
+      className={variant === 'emblem' ? className : ''}
     >
       <defs>
         <linearGradient id={`${uid}-bar`} x1="0" y1="24" x2="0" y2="96" gradientUnits="userSpaceOnUse">
@@ -110,6 +111,18 @@ export const KiddwaveLogo: React.FC<KiddwaveLogoProps> = ({
       />
     </svg>
   );
+
+  if (variant === 'crest') {
+    return (
+      <span
+        className={`inline-flex items-center justify-center rounded-xl bg-gradient-to-br from-[#2B080C] via-[#120C0E] to-[#080607] border border-[#EF4444]/40 px-2 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_6px_18px_-4px_rgba(239,68,68,0.45)] ${className}`}
+      >
+        {svg}
+      </span>
+    );
+  }
+
+  return svg;
 };
 
 interface KiddwaveWordmarkProps {
@@ -117,15 +130,15 @@ interface KiddwaveWordmarkProps {
 }
 
 /**
- * Bold Kiddwave wordmark designed for dark obsidian backgrounds:
- * crisp light-silver/white lettering with the signature red dot on the "i".
+ * Styled Kiddwave dual-tone wordmark:
+ * crisp architectural "Kidd" with crimson-dotted "i" + metallic crimson gradient "wave"
  */
 export const KiddwaveWordmark: React.FC<KiddwaveWordmarkProps> = ({
   className = '',
 }) => {
   return (
     <span
-      className={`font-display font-extrabold tracking-tight text-[#F4F4F5] inline-flex items-baseline whitespace-nowrap select-none ${className}`}
+      className={`font-display font-extrabold tracking-tight text-[#161012] dark:text-[#F4F4F5] inline-flex items-baseline whitespace-nowrap select-none ${className}`}
     >
       <span>K</span>
       <span className="relative inline-block align-baseline w-[0.2em] h-[0.5em] mx-[0.06em]">
@@ -135,11 +148,14 @@ export const KiddwaveWordmark: React.FC<KiddwaveWordmarkProps> = ({
         />
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[0.58em] w-[0.23em] h-[0.23em] rounded-full bg-[#EF4444] shadow-[0_0_8px_rgba(239,68,68,0.7)]"
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[0.58em] w-[0.23em] h-[0.23em] rounded-full bg-[#EF4444] shadow-[0_0_8px_rgba(239,68,68,0.75)]"
         />
         <span className="sr-only">i</span>
       </span>
-      <span>ddwave</span>
+      <span>dd</span>
+      <span className="bg-gradient-to-r from-[#EF4444] via-[#FF5A52] to-[#B91C1C] dark:from-[#FF5A52] dark:via-[#EF4444] dark:to-[#FCA5A5] bg-clip-text text-transparent">
+        wave
+      </span>
     </span>
   );
 };

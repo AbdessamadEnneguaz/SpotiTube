@@ -320,15 +320,39 @@ ALLOWED_MIRROR_AUDIO_HOSTS = frozenset(
         "inv.nadeko.net",
         "invidious.nerdvpn.de",
         "yewtu.be",
+        "invidious.fdn.fr",
+        "iv.melmac.space",
+        "inv.tux.pizza",
+        "api-v2.soundcloud.com",
+        "api.audius.co",
+        "aac.saavncdn.com",
     }
+)
+ALLOWED_MIRROR_PROXY_SUFFIXES = (
+    ".kavin.rocks",
+    ".adminforge.de",
+    ".private.coffee",
+    ".ducks.party",
+    ".nadeko.net",
+    ".nerdvpn.de",
+    ".yewtu.be",
+    ".fdn.fr",
+    ".melmac.space",
+    ".tux.pizza",
+)
+ALLOWED_DIRECT_CDN_SUFFIXES = (
+    ".sndcdn.com",
+    ".soundcloud.cloud",
+    ".saavncdn.com",
+    ".audius.co",
 )
 PIPED_PROXY_HOST_RE = re.compile(r"^[a-z0-9-]+proxy[a-z0-9-]*\.[a-z0-9.-]+$")
 
 
 def is_safe_upstream_audio_url(url: str | None) -> bool:
     """
-    Validates HTTPS stream URLs from either googlevideo.com or explicit
-    allowlisted Piped/Invidious mirror proxy hosts (SSRF defense).
+    Validates HTTPS stream URLs from googlevideo.com, allowlisted mirrors, or
+    verified SoundCloud / JioSaavn / Audius CDN hosts (SSRF defense).
     """
     if is_safe_googlevideo_url(url):
         return True
@@ -345,10 +369,21 @@ def is_safe_upstream_audio_url(url: str | None) -> bool:
     host = (parsed.hostname or "").lower()
     if host in ALLOWED_MIRROR_AUDIO_HOSTS:
         return True
+    if host.endswith(ALLOWED_DIRECT_CDN_SUFFIXES):
+        return True
     return bool(
         PIPED_PROXY_HOST_RE.match(host)
-        and host.endswith((".kavin.rocks", ".adminforge.de", ".private.coffee", ".ducks.party"))
+        and host.endswith(ALLOWED_MIRROR_PROXY_SUFFIXES)
     )
+
+
+def sanitize_download_filename(raw_name: str | None, ext: str = "m4a") -> str:
+    safe_ext = ext if ext in ("mp3", "m4a", "mp4", "webm", "ogg", "aac") else "m4a"
+    cleaned = re.sub(r'[\r\n\x00"\\/<>:|?*]', " ", str(raw_name or "kiddwave-track"))
+    cleaned = re.sub(r"\.(mp3|m4a|mp4|webm|ogg|aac)$", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()[:72]
+    ascii_name = re.sub(r"[^\x20-\x7e]", "", cleaned).strip() or "kiddwave-track"
+    return f"{ascii_name}.{safe_ext}"
 
 
 class UpstreamRateLimitError(Exception):
@@ -397,17 +432,24 @@ def reset_youtube_cooldown() -> None:
         _youtube_cooldown_until = 0.0
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_repeats = 3
+    max_redirections = 3
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(req.full_url, code, "Upstream redirects disabled", headers, fp)
+        if not is_safe_upstream_audio_url(newurl):
+            raise urllib.error.HTTPError(
+                req.full_url, code, "Unsafe upstream redirect blocked", headers, fp
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_VALIDATED_REDIRECT_OPENER = urllib.request.build_opener(_ValidatedRedirectHandler())
 
 
 def safe_urlopen(req: urllib.request.Request, timeout: float = 5.0):
-    """Executes an outbound HTTP request with redirects disabled to block SSRF redirect pivots."""
-    return _NO_REDIRECT_OPENER.open(req, timeout=timeout)
+    """Executes an outbound HTTP request validating any HTTPS redirect targets against SSRF allowlist."""
+    return _VALIDATED_REDIRECT_OPENER.open(req, timeout=timeout)
 
 
 class SafeTTLCache:

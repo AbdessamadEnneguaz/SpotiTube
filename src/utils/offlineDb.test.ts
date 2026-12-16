@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildChunkByteRange,
+  buildTrackHintParams,
   computeOfflineStorageSummary,
   formatStorageBytes,
   parseContentRangeTotal,
@@ -27,4 +28,14 @@ test('computeOfflineStorageSummary and formatStorageBytes summarize disk footpri
   assert.equal(summary.totalBytes, 7_440_032);
   assert.equal(formatStorageBytes(summary.totalBytes), '7.1 MB');
   assert.equal(formatStorageBytes(0), '0 MB');
+});
+
+test('buildTrackHintParams extracts trimmed title, artist, and positive rounded duration', () => {
+  assert.deepEqual(
+    buildTrackHintParams({ title: '  Starboy  ', artist: ' The Weeknd ', durationSeconds: 230.4 }),
+    { title: 'Starboy', artist: 'The Weeknd', dur: '230' }
+  );
+  assert.deepEqual(buildTrackHintParams({ title: '', artist: 'Solo', durationSeconds: 0 }), {
+    artist: 'Solo',
+  });
 });

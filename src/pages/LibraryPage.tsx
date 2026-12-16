@@ -67,10 +67,10 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
     <div className="space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-xl sm:text-2xl font-extrabold text-white">
+          <h1 className="font-display text-xl sm:text-2xl font-extrabold text-zinc-950 dark:text-white">
             Your Music Library
           </h1>
-          <p className="text-xs text-[#A39E9F] mt-0.5 tabular-nums">
+          <p className="text-xs text-zinc-600 dark:text-[#A39E9F] mt-0.5 tabular-nums">
             {playlists.length} playlists · {offlineTracks.length} downloaded for offline listening
           </p>
         </div>
@@ -86,14 +86,14 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
       </div>
 
       {/* Library Filter Tabs: All Collection | Offline Library */}
-      <div className="flex items-center gap-2 border-b border-white/[0.08] pb-3">
+      <div className="flex items-center gap-2 border-b border-zinc-900/10 dark:border-white/[0.08] pb-3">
         <button
           type="button"
           onClick={() => setActiveTab('all')}
           className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer border whitespace-nowrap ${
             activeTab === 'all'
               ? 'bg-[#EF4444] text-white border-[#F87171]/50 font-bold shadow-[0_6px_16px_rgba(239,68,68,0.3)]'
-              : 'frame-3d text-[#D0CBCC] hover:text-white hover:border-[#EF4444]/40'
+              : 'frame-3d text-zinc-700 hover:text-zinc-950 dark:text-[#D0CBCC] dark:hover:text-white hover:border-[#EF4444]/40'
           }`}
         >
           All Collection
@@ -104,7 +104,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
           className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer border flex items-center gap-2 whitespace-nowrap ${
             activeTab === 'offline'
               ? 'bg-[#EF4444] text-white border-[#F87171]/50 font-bold shadow-[0_6px_16px_rgba(239,68,68,0.3)]'
-              : 'frame-3d text-[#D0CBCC] hover:text-white hover:border-[#EF4444]/40'
+              : 'frame-3d text-zinc-700 hover:text-zinc-950 dark:text-[#D0CBCC] dark:hover:text-white hover:border-[#EF4444]/40'
           }`}
         >
           <HardDriveDownload className="w-3.5 h-3.5" />
@@ -125,10 +125,10 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                   <HardDriveDownload className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="font-display text-base sm:text-lg font-bold text-white">
+                  <h2 className="font-display text-base sm:text-lg font-bold text-zinc-950 dark:text-white">
                     Offline Audio Storage
                   </h2>
-                  <p className="text-xs text-[#D0CBCC] tabular-nums">
+                  <p className="text-xs text-zinc-600 dark:text-[#D0CBCC] tabular-nums">
                     {formatStorageBytes(usedBytes)} used across {offlineTracks.length}{' '}
                     {offlineTracks.length === 1 ? 'track' : 'tracks'}
                     {quotaBytes ? ` · ${formatStorageBytes(quotaBytes)} browser quota` : ''}
@@ -150,7 +150,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                     <button
                       type="button"
                       onClick={onClearAllOffline}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-rose-950/60 text-[#D0CBCC] hover:text-rose-200 border border-white/10 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900/[0.06] hover:bg-rose-100 dark:bg-white/[0.06] dark:hover:bg-rose-950/60 text-zinc-700 hover:text-rose-700 dark:text-[#D0CBCC] dark:hover:text-rose-200 border border-zinc-900/10 dark:border-white/10 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Clear All</span>
@@ -161,13 +161,13 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <div className="w-full h-2 rounded-full bg-black/45 overflow-hidden border border-white/10">
+              <div className="w-full h-2 rounded-full bg-zinc-900/12 dark:bg-black/45 overflow-hidden border border-zinc-900/10 dark:border-white/10">
                 <div
                   className="h-full bg-gradient-to-r from-[#DC2626] to-[#FF443A] rounded-full transition-[width] duration-300"
                   style={{ width: `${usageRatioPct}%` }}
                 />
               </div>
-              <div className="flex justify-between text-[11px] text-[#A39E9F] tabular-nums">
+              <div className="flex justify-between text-[11px] text-zinc-600 dark:text-[#A39E9F] tabular-nums">
                 <span>Stored locally in IndexedDB</span>
                 <span>100% playable with zero internet</span>
               </div>
@@ -176,11 +176,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
 
           {validOfflineTracks.length === 0 ? (
             <div className="frame-3d rounded-2xl p-8 text-center space-y-2">
-              <p className="font-display text-base font-bold text-white">
+              <p className="font-display text-base font-bold text-zinc-950 dark:text-white">
                 No offline audio saved yet
               </p>
-              <p className="text-xs sm:text-sm text-[#A39E9F] max-w-md mx-auto">
-                Click the download icon on any track or &ldquo;Save Playlist Offline&rdquo; on a collection to store full audio tracks on this device.
+              <p className="text-xs sm:text-sm text-zinc-600 dark:text-[#A39E9F] max-w-md mx-auto">
+                Cliquez sur Télécharger sur n&apos;importe quel titre ou &ldquo;Tout télécharger&rdquo; dans une playlist pour stocker vos morceaux sur cet appareil.
               </p>
             </div>
           ) : (
@@ -194,8 +194,8 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                     key={entry.youtubeId}
                     className={`group flex items-center gap-3 px-3 sm:px-4 py-2.5 rounded-xl border transition-colors ${
                       isCurrent
-                        ? 'bg-[#EF2323]/14 border-[#EF2323]/40 text-white'
-                        : 'frame-3d border-white/[0.06] text-[#D0CBCC] hover:border-[#EF4444]/35'
+                        ? 'bg-[#EF2323]/12 border-[#EF2323]/40 text-zinc-950 dark:text-white'
+                        : 'frame-3d border-zinc-900/10 dark:border-white/[0.06] text-zinc-700 dark:text-[#D0CBCC] hover:border-[#EF4444]/35'
                     }`}
                   >
                     <button
@@ -204,7 +204,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                       aria-label={`Play offline track ${entry.track.title}`}
                       className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
                     >
-                      <div className="relative w-11 h-11 rounded-lg overflow-hidden shrink-0 bg-[#171213] border border-white/10">
+                      <div className="relative w-11 h-11 rounded-lg overflow-hidden shrink-0 bg-zinc-200 dark:bg-[#171213] border border-zinc-900/10 dark:border-white/10">
                         <CoverImage
                           src={entry.track.thumbnail}
                           alt={entry.track.title}
@@ -220,19 +220,19 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                         </div>
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className={`text-sm font-semibold truncate ${isCurrent ? 'text-[#FF443A]' : 'text-white'}`}>
+                        <div className={`text-sm font-semibold truncate ${isCurrent ? 'text-[#DC2626] dark:text-[#FF443A]' : 'text-zinc-950 dark:text-white'}`}>
                           {entry.track.title}
                         </div>
-                        <div className="text-xs text-[#A39E9F] truncate flex items-center gap-1.5">
+                        <div className="text-xs text-zinc-600 dark:text-[#A39E9F] truncate flex items-center gap-1.5">
                           <span className="truncate">{entry.track.artist}</span>
-                          <span className="text-[#6F6A6B] font-mono tabular-nums shrink-0">
+                          <span className="text-zinc-500 dark:text-[#6F6A6B] font-mono tabular-nums shrink-0">
                             · {formatStorageBytes(entry.sizeBytes + entry.coverSizeBytes)}
                           </span>
                         </div>
                       </div>
                     </button>
 
-                    <span className="hidden sm:inline-block text-xs font-mono tabular-nums text-[#A39E9F] shrink-0">
+                    <span className="hidden sm:inline-block text-xs font-mono tabular-nums text-zinc-600 dark:text-[#A39E9F] shrink-0">
                       {entry.track.durationFormatted}
                     </span>
 
@@ -241,7 +241,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                       onClick={() => onDeleteOfflineTrack(entry.youtubeId)}
                       aria-label={`Delete ${entry.track.title} from offline library`}
                       title="Remove from offline library"
-                      className="min-w-[40px] min-h-[40px] rounded-xl text-[#A39E9F] hover:text-[#FF443A] hover:bg-white/[0.06] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                      className="min-w-[40px] min-h-[40px] rounded-xl text-zinc-500 hover:text-[#DC2626] dark:text-[#A39E9F] dark:hover:text-[#FF443A] hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.06] flex items-center justify-center transition-colors cursor-pointer shrink-0"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -268,13 +268,13 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
               </div>
             </div>
             <div className="min-w-0 flex-1">
-              <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+              <h2 className="font-display text-lg sm:text-xl font-bold text-zinc-950 dark:text-white">
                 Saved Favorites
               </h2>
-              <p className="text-xs text-[#A39E9F] mt-1 tabular-nums">
+              <p className="text-xs text-zinc-600 dark:text-[#A39E9F] mt-1 tabular-nums">
                 {likedCount} tracks saved locally
               </p>
-              <span className="text-xs font-semibold text-[#EF4444] mt-2 inline-block">
+              <span className="text-xs font-semibold text-[#DC2626] dark:text-[#EF4444] mt-2 inline-block">
                 Open collection
               </span>
             </div>
@@ -288,13 +288,13 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
               <HardDriveDownload className="w-8 h-8" />
             </div>
             <div className="min-w-0 flex-1">
-              <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+              <h2 className="font-display text-lg sm:text-xl font-bold text-zinc-950 dark:text-white">
                 Offline Library
               </h2>
-              <p className="text-xs text-[#A39E9F] mt-1 tabular-nums">
+              <p className="text-xs text-zinc-600 dark:text-[#A39E9F] mt-1 tabular-nums">
                 {offlineTracks.length} downloaded · {formatStorageBytes(usedBytes)}
               </p>
-              <span className="text-xs font-semibold text-[#EF4444] mt-2 inline-block">
+              <span className="text-xs font-semibold text-[#DC2626] dark:text-[#EF4444] mt-2 inline-block">
                 Manage offline storage
               </span>
             </div>
@@ -308,13 +308,13 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
               <History className="w-8 h-8" />
             </div>
             <div className="min-w-0 flex-1">
-              <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+              <h2 className="font-display text-lg sm:text-xl font-bold text-zinc-950 dark:text-white">
                 Recent &amp; Cached
               </h2>
-              <p className="text-xs text-[#A39E9F] mt-1 tabular-nums">
+              <p className="text-xs text-zinc-600 dark:text-[#A39E9F] mt-1 tabular-nums">
                 {cachedCount} tracks ready offline
               </p>
-              <span className="text-xs font-semibold text-[#EF4444] mt-2 inline-block">
+              <span className="text-xs font-semibold text-[#DC2626] dark:text-[#EF4444] mt-2 inline-block">
                 Open history
               </span>
             </div>
@@ -331,16 +331,16 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                 alt={pl.name}
                 youtubeId={pl.tracks[0]?.youtubeId}
                 loading="lazy"
-                className="w-16 h-16 sm:w-24 sm:h-24 rounded-xl object-cover shrink-0 bg-[#070607] border border-white/10"
+                className="w-16 h-16 sm:w-24 sm:h-24 rounded-xl object-cover shrink-0 bg-zinc-200 dark:bg-[#070607] border border-zinc-900/10 dark:border-white/10"
               />
               <div className="flex-1 min-w-0">
-                <h3 className="font-display text-sm sm:text-base font-bold text-white truncate">
+                <h3 className="font-display text-sm sm:text-base font-bold text-zinc-950 dark:text-white truncate">
                   {pl.name}
                 </h3>
-                <p className="text-xs text-[#A39E9F] line-clamp-2 mt-1">
+                <p className="text-xs text-zinc-600 dark:text-[#A39E9F] line-clamp-2 mt-1">
                   {pl.description}
                 </p>
-                <span className="text-xs text-[#EF4444] mt-2 block font-medium tabular-nums">
+                <span className="text-xs text-[#DC2626] dark:text-[#EF4444] mt-2 block font-medium tabular-nums">
                   {pl.isCustom ? 'Custom · ' : pl.regionLabel ? `${pl.regionLabel} · ` : ''}
                   {pl.tracks.length} tracks
                 </span>

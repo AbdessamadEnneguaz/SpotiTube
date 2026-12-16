@@ -68,7 +68,7 @@ export const ChartsPage: React.FC<ChartsPageProps> = ({
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
         <div>
-          <div className="text-xs font-semibold text-[#FF443A] flex items-center gap-1.5 mb-1">
+          <div className="text-xs font-semibold text-[#DC2626] dark:text-[#FF443A] flex items-center gap-1.5 mb-1">
             <BarChart3 className="w-3.5 h-3.5" />
             <span>
               {selectedRegion === 'daily'
@@ -76,7 +76,7 @@ export const ChartsPage: React.FC<ChartsPageProps> = ({
                 : 'Global Charts'}
             </span>
           </div>
-          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-zinc-950 dark:text-white tracking-tight">
             {selectedRegion === 'daily'
               ? "Today's Top Hits"
               : selectedRegion === 'all'
@@ -92,13 +92,13 @@ export const ChartsPage: React.FC<ChartsPageProps> = ({
               type="button"
               onClick={onRefreshDailyTop}
               disabled={isRefreshingDailyTop}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/80 hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.12] border border-zinc-900/12 dark:border-white/10 text-xs font-semibold text-zinc-900 dark:text-white transition-colors cursor-pointer disabled:opacity-60"
             >
               <RotateCw className={`w-3.5 h-3.5 ${isRefreshingDailyTop ? 'animate-spin text-[#EF4444]' : ''}`} />
               <span>{isRefreshingDailyTop ? 'Refreshing' : 'Refresh'}</span>
             </button>
           )}
-          <span className="text-xs font-mono tabular-nums text-[#A39E9F]">
+          <span className="text-xs font-mono tabular-nums text-zinc-600 dark:text-[#A39E9F]">
             {tracks.length} tracks
           </span>
         </div>
@@ -116,7 +116,7 @@ export const ChartsPage: React.FC<ChartsPageProps> = ({
               className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
                 isActive
                   ? 'bg-[#EF4444] text-white border-[#F87171]/50 font-bold shadow-[0_6px_16px_rgba(239,68,68,0.35)]'
-                  : 'frame-3d text-[#D0CBCC] hover:text-white hover:border-[#EF4444]/40'
+                  : 'frame-3d text-zinc-700 hover:text-zinc-950 dark:text-[#D0CBCC] dark:hover:text-white hover:border-[#EF4444]/40'
               }`}
             >
               {region.label}
@@ -126,7 +126,7 @@ export const ChartsPage: React.FC<ChartsPageProps> = ({
       </div>
 
       <div className="space-y-1">
-        <div className="flex items-center gap-2.5 sm:gap-4 px-2.5 sm:px-4 py-2 text-xs font-semibold text-[#A39E9F] border-b border-white/[0.08]">
+        <div className="flex items-center gap-2.5 sm:gap-4 px-2.5 sm:px-4 py-2 text-xs font-semibold text-zinc-600 dark:text-[#A39E9F] border-b border-zinc-900/10 dark:border-white/[0.08]">
           <span className="w-6 text-center shrink-0">#</span>
           <span className="flex-1 min-w-0">Title</span>
           <span className="hidden md:block w-1/4">Album</span>

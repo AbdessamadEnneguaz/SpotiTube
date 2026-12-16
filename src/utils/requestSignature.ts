@@ -170,10 +170,23 @@ export async function createSignedHeaders(
 
 export async function buildSignedAudioUrl(
   videoId: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  extraParams?: Record<string, string>
 ): Promise<string> {
   const cleanId = videoId.trim();
   const ts = String(Math.floor(nowMs / 1000));
   const sig = await computeRequestSignature(ts, '/api/audio', cleanId);
-  return `/api/audio?v=${encodeURIComponent(cleanId)}&ts=${encodeURIComponent(ts)}&sig=${encodeURIComponent(sig)}`;
+  const query = new URLSearchParams({
+    v: cleanId,
+    ts,
+    sig,
+  });
+  if (extraParams) {
+    for (const [k, v] of Object.entries(extraParams)) {
+      if (k !== 'v' && k !== 'id' && k !== 'ts' && k !== 'sig' && k !== 'url' && v !== undefined) {
+        query.set(k, String(v));
+      }
+    }
+  }
+  return `/api/audio?${query.toString()}`;
 }

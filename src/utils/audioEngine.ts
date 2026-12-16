@@ -5,6 +5,11 @@ const CORS_ENABLED_STREAM_HOSTS = [
   'api.piped.private.coffee',
   'pipedapi.kavin.rocks',
   'pipedapi.adminforge.de',
+  'pipedapi.ducks.party',
+  'private.coffee',
+  'kavin.rocks',
+  'adminforge.de',
+  'ducks.party',
 ];
 
 export function canRouteThroughWebAudio(
@@ -59,6 +64,8 @@ export class KiddwaveAudioEngine {
   private masterGainNode: GainNode | null = null;
   private decks = new WeakMap<HTMLAudioElement, AttachedDeck>();
   private currentSettings: AudioSettings | null = null;
+  private masterVolume = 0.85;
+  private masterMuted = false;
   private isWebAudioBroken = false;
 
   private ensureGraph(): boolean {
@@ -113,7 +120,7 @@ export class KiddwaveAudioEngine {
       analyser.smoothingTimeConstant = 0.78;
 
       const masterGain = ctx.createGain();
-      masterGain.gain.value = 1;
+      masterGain.gain.value = this.masterMuted ? 0 : this.masterVolume;
 
       // Chain: input -> compressor -> makeupGain -> headroomGain -> band0..4 -> limiter -> analyser -> masterGain -> destination
       inputGain.connect(compressor);
@@ -217,11 +224,32 @@ export class KiddwaveAudioEngine {
     }
   }
 
+  public setMasterVolume(volumePercent: number, muted: boolean): void {
+    const clampedPct = Math.min(100, Math.max(0, Number.isFinite(volumePercent) ? volumePercent : 85));
+    this.masterVolume = clampedPct / 100;
+    this.masterMuted = Boolean(muted);
+    if (!this.masterGainNode || !this.ctx || this.ctx.state === 'closed') return;
+    const target = this.masterMuted ? 0 : this.masterVolume;
+    try {
+      this.masterGainNode.gain.setTargetAtTime(target, this.ctx.currentTime, 0.02);
+    } catch {
+      this.masterGainNode.gain.value = target;
+    }
+  }
+
   public applySettings(settings: AudioSettings): void {
     this.currentSettings = settings;
     if (!this.ctx || this.ctx.state === 'closed') return;
 
     const now = this.ctx.currentTime;
+    if (this.masterGainNode) {
+      const targetVol = this.masterMuted ? 0 : this.masterVolume;
+      try {
+        this.masterGainNode.gain.setTargetAtTime(targetVol, now, 0.02);
+      } catch {
+        this.masterGainNode.gain.value = targetVol;
+      }
+    }
 
     EQ_BANDS.forEach((def, idx) => {
       const node = this.eqNodes[idx];
@@ -287,8 +315,8 @@ export class KiddwaveAudioEngine {
     const now = ctx.currentTime;
     const bus = ctx.createGain();
     bus.gain.setValueAtTime(0.001, now);
-    bus.gain.exponentialRampToValueAtTime(0.28, now + 0.05);
-    bus.gain.exponentialRampToValueAtTime(0.18, now + 0.45);
+    bus.gain.exponentialRampToValueAtTime(0.36, now + 0.05);
+    bus.gain.exponentialRampToValueAtTime(0.24, now + 0.45);
     bus.gain.exponentialRampToValueAtTime(0.0008, now + 0.95);
     bus.connect(this.eqInputNode);
 

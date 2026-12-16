@@ -33,7 +33,7 @@ export const TrackCard: React.FC<TrackCardProps> = React.memo(({
           : 'cursor-pointer'
       } ${isCurrent && isPlaying ? 'border-[#EF4444]/65 shadow-[0_0_24px_-6px_rgba(239,68,68,0.3)]' : ''}`}
     >
-      <div className="relative mb-3 aspect-video sm:aspect-[4/3] rounded-xl overflow-hidden bg-[#070607] border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+      <div className="relative mb-3 aspect-video sm:aspect-[4/3] rounded-xl overflow-hidden bg-zinc-200 dark:bg-[#070607] border border-zinc-900/10 dark:border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
         <CoverImage
           src={track.thumbnail}
           alt={track.title}
@@ -45,7 +45,7 @@ export const TrackCard: React.FC<TrackCardProps> = React.memo(({
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
         <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium text-[#D0CBCC] truncate">
+          <span className="text-[11px] font-medium text-[#E5E1E2] truncate">
             {track.country || 'World'}
           </span>
           {!isOfflineDisabled && (
@@ -71,10 +71,14 @@ export const TrackCard: React.FC<TrackCardProps> = React.memo(({
           )}
         </div>
       </div>
-      <div className={`font-semibold text-xs sm:text-sm truncate ${isCurrent ? 'text-[#EF4444]' : 'text-[#F4F1F1]'}`}>
+      <div
+        className={`font-semibold text-xs sm:text-sm truncate ${
+          isCurrent ? 'text-[#EF4444]' : 'text-zinc-950 dark:text-[#F4F1F1]'
+        }`}
+      >
         {track.title}
       </div>
-      <div className="text-[11px] sm:text-xs text-[#A39E9F] truncate mt-0.5 tabular-nums">
+      <div className="text-[11px] sm:text-xs text-zinc-600 dark:text-[#A39E9F] truncate mt-0.5 tabular-nums">
         {track.artist} · {track.durationFormatted}
         {isOfflineDisabled ? ' · Online only' : isCached ? ' · Cached' : ''}
       </div>

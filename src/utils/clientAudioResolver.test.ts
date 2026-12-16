@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extractAudioFromPipedPayload,
+  extractAudioCandidatesFromPipedPayload,
   extractAudioFromInvidiousPayload,
   extractAudioCandidatesFromInvidiousPayload,
+  rankAudioCandidates,
   selectBestAudioCandidate,
   isSafeHttpsStreamUrl
 } from './clientAudioResolver';
@@ -86,4 +88,31 @@ test('extractAudioCandidatesFromInvidiousPayload prioritizes proxied local=true 
   );
   assert.equal(candidates.length, 2);
   assert.ok(candidates[0].url.startsWith('https://inv.nadeko.net/latest_version'));
+});
+
+test('extractAudioCandidatesFromPipedPayload and rankAudioCandidates prioritize muxed MP4 for mp4 downloads', () => {
+  const payload = {
+    audioStreams: [
+      { url: 'https://cdn.example.com/audio.m4a', mimeType: 'audio/mp4', bitrate: 128000 }
+    ],
+    videoStreams: [
+      { url: 'https://cdn.example.com/1080p-silent.mp4', mimeType: 'video/mp4', videoOnly: true, bitrate: 3000000 },
+      { url: 'https://cdn.example.com/720p-muxed.mp4', mimeType: 'video/mp4', videoOnly: false, bitrate: 800000 },
+      { url: 'https://cdn.example.com/360p-muxed.mp4', mimeType: 'video/mp4', videoOnly: false, bitrate: 400000 }
+    ]
+  };
+  const mp4s = extractAudioCandidatesFromPipedPayload(payload, undefined, 'mp4');
+  assert.equal(mp4s.length, 2);
+  assert.equal(mp4s[0].url, 'https://cdn.example.com/720p-muxed.mp4');
+
+  const ranked = rankAudioCandidates(
+    [
+      { url: 'https://cdn.example.com/audio.m4a', mimeType: 'audio/mp4', bitrate: 128000 },
+      { url: 'https://cdn.example.com/video.mp4', mimeType: 'video/mp4', bitrate: 600000 }
+    ],
+    undefined,
+    false,
+    'mp4'
+  );
+  assert.equal(ranked[0].mimeType, 'video/mp4');
 });

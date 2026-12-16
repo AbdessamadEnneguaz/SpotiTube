@@ -64,19 +64,19 @@ export const PlaylistPage: React.FC<PlaylistPageProps> = ({
           className="w-36 h-36 sm:w-44 sm:h-44 rounded-xl object-cover shadow-2xl border border-white/14 shrink-0"
         />
         <div className="flex-1 space-y-2 min-w-0 w-full">
-          <div className="text-xs font-semibold text-[#EF4444]">
+          <div className="text-xs font-semibold text-[#DC2626] dark:text-[#EF4444]">
             {playlist.isCustom ? 'Custom Mix' : playlist.regionLabel || 'Curated Collection'}
           </div>
-          <h1 className="font-display text-2xl sm:text-4xl font-extrabold text-white tracking-tight text-balance">
+          <h1 className="font-display text-2xl sm:text-4xl font-extrabold text-zinc-950 dark:text-white tracking-tight text-balance">
             {playlist.name}
           </h1>
-          <p className="text-xs sm:text-sm text-[#D0CBCC] max-w-2xl mx-auto md:mx-0">
+          <p className="text-xs sm:text-sm text-zinc-700 dark:text-[#D0CBCC] max-w-2xl mx-auto md:mx-0">
             {playlist.description}
           </p>
-          <div className="flex items-center justify-center md:justify-start gap-2 text-xs text-[#A39E9F] pt-1 tabular-nums">
+          <div className="flex items-center justify-center md:justify-start gap-2 text-xs text-zinc-600 dark:text-[#A39E9F] pt-1 tabular-nums">
             <span>{playlist.tracks.length} tracks</span>
             <span aria-hidden="true">·</span>
-            <span>{savedCount} saved offline</span>
+            <span>{savedCount} téléchargés</span>
           </div>
         </div>
       </div>
@@ -103,26 +103,26 @@ export const PlaylistPage: React.FC<PlaylistPageProps> = ({
             disabled={allSavedOffline || isSavingPlaylist || isOfflineMode}
             className={`frame-3d inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
               allSavedOffline
-                ? 'border-[#EF4444]/45 text-[#FF443A]'
-                : 'text-white hover:border-[#EF4444]/45'
+                ? 'border-[#EF4444]/45 text-[#DC2626] dark:text-[#FF443A]'
+                : 'text-zinc-900 dark:text-white hover:border-[#EF4444]/45'
             }`}
           >
             {isSavingPlaylist ? (
               <>
                 <div className="w-4 h-4 border-2 border-[#EF4444] border-t-transparent rounded-full animate-spin" />
                 <span className="tabular-nums">
-                  Saving Offline ({savedCount}/{playlist.tracks.length})
+                  Téléchargement ({savedCount}/{playlist.tracks.length})
                 </span>
               </>
             ) : allSavedOffline ? (
               <>
-                <Check className="w-4 h-4 text-[#FF443A]" />
-                <span>Saved Offline</span>
+                <Check className="w-4 h-4 text-[#DC2626] dark:text-[#FF443A]" />
+                <span>Téléchargé</span>
               </>
             ) : (
               <>
                 <Download className="w-4 h-4 text-[#EF4444]" />
-                <span>Save Playlist Offline</span>
+                <span>Tout télécharger</span>
               </>
             )}
           </button>
@@ -130,7 +130,7 @@ export const PlaylistPage: React.FC<PlaylistPageProps> = ({
       </div>
 
       <div className="space-y-1">
-        <div className="flex items-center gap-2.5 sm:gap-4 px-2.5 sm:px-4 py-2 text-xs font-semibold text-[#A39E9F] border-b border-white/[0.08]">
+        <div className="flex items-center gap-2.5 sm:gap-4 px-2.5 sm:px-4 py-2 text-xs font-semibold text-zinc-600 dark:text-[#A39E9F] border-b border-zinc-900/10 dark:border-white/[0.08]">
           <span className="w-6 text-center shrink-0">#</span>
           <span className="flex-1 min-w-0">Title</span>
           <span className="hidden md:block w-1/4">Album</span>
@@ -141,9 +141,9 @@ export const PlaylistPage: React.FC<PlaylistPageProps> = ({
         </div>
 
         {playlist.tracks.length === 0 ? (
-          <div className="text-center py-12 text-[#A39E9F] text-sm space-y-2">
+          <div className="text-center py-12 text-zinc-600 dark:text-[#A39E9F] text-sm space-y-2">
             <p>No tracks in this playlist yet.</p>
-            <p className="text-xs text-[#6F6A6B]">
+            <p className="text-xs text-zinc-500 dark:text-[#6F6A6B]">
               Search for any song worldwide, then open options on a track to add it here.
             </p>
           </div>

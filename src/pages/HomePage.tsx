@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { AppView, OfflineTrackMetadata, Playlist, Track } from '../types/music';
 import { CoverImage } from '../components/CoverImage';
+import { HeroArtistStage } from '../components/HeroArtistStage';
 import {
   CURATED_TRACKS,
   DEFAULT_FAVORITES_COVER,
@@ -33,7 +34,10 @@ interface HomePageProps {
   likedCount: number;
   currentTrack: Track | null;
   isPlaying: boolean;
+  currentTime?: number;
+  duration?: number;
   cachedYoutubeIds: Set<string>;
+  offlineSavedIds?: Set<string>;
   isOfflineMode: boolean;
   countriesCount: number;
   onNavigatePage: (view: AppView) => void;
@@ -42,6 +46,10 @@ interface HomePageProps {
   onOpenPlaylist: (playlistId: string) => void;
   onOpenOfflineVault: () => void;
   onOpenAudioSettings?: () => void;
+  onOpenLyrics?: () => void;
+  onPrevious?: () => void;
+  onNext?: () => void;
+  onSaveOffline?: (track: Track) => void;
   onSelectArtist: (artistName: string) => void;
   onInspectTrack: (track: Track, list: Track[]) => void;
   onPlayToggleTrack: (track: Track, list: Track[]) => void;
@@ -87,7 +95,10 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
   likedCount,
   currentTrack,
   isPlaying,
+  currentTime = 0,
+  duration = 0,
   cachedYoutubeIds,
+  offlineSavedIds,
   isOfflineMode,
   countriesCount,
   onNavigatePage,
@@ -96,11 +107,16 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
   onOpenPlaylist,
   onOpenOfflineVault,
   onOpenAudioSettings,
+  onOpenLyrics,
+  onPrevious,
+  onNext,
+  onSaveOffline,
   onSelectArtist,
   onInspectTrack,
   onPlayToggleTrack,
 }) => {
   const [activeVibe, setActiveVibe] = useState<HomeVibeKey>('all');
+  const dailyChartSectionRef = useRef<HTMLElement>(null);
 
   const quickAccessItems = useMemo(
     () =>
@@ -199,8 +215,44 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
     }
   };
 
+  const activeSpotlightTrack = dailyChartLeadTracks[0] || trendingTracks[0] || CURATED_TRACKS[0] || null;
+  const heroSavedTarget = currentTrack || activeSpotlightTrack;
+  const isHeroTrackSavedOffline = Boolean(
+    heroSavedTarget &&
+      (offlineSavedIds?.has(heroSavedTarget.youtubeId) ||
+        offlineTracks.some((item) => item.youtubeId === heroSavedTarget.youtubeId))
+  );
+
   return (
     <div className="space-y-6 pb-4">
+      {/* Editorial Crimson-Lit Female Portrait Hero Stage */}
+      <HeroArtistStage
+        spotlightTrack={activeSpotlightTrack}
+        spotlightList={dailyTopTracks.length > 0 ? dailyTopTracks : CURATED_TRACKS}
+        currentTrack={currentTrack}
+        isPlaying={isPlaying}
+        currentTime={currentTime}
+        duration={duration}
+        dailyDateLabel={dailyDateLabel}
+        isOfflineMode={isOfflineMode}
+        isSavedOffline={isHeroTrackSavedOffline}
+        onPlayToggleTrack={onPlayToggleTrack}
+        onInspectTrack={onInspectTrack}
+        onPrevious={onPrevious}
+        onNext={onNext}
+        onSaveOffline={onSaveOffline}
+        onOpenDailyChart={() =>
+          onOpenDailyChart ? onOpenDailyChart() : onNavigatePage('charts')
+        }
+        onNavigatePage={onNavigatePage}
+        onOpenAudioSettings={onOpenAudioSettings}
+        onOpenOfflineVault={onOpenOfflineVault}
+        onOpenLyrics={onOpenLyrics}
+        onScrollToCharts={() => {
+          dailyChartSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }}
+      />
+
       {/* Interactive Vibe Filter Bar + Quick Studio Equalizer Launcher */}
       <div className="flex items-center justify-between gap-2 sm:gap-3">
         <div
@@ -219,8 +271,8 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                 onClick={() => setActiveVibe(vibe.id)}
                 className={`px-3 sm:px-3.5 min-h-[34px] sm:min-h-[36px] rounded-full text-[11px] sm:text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0 border ${
                   active
-                    ? 'bg-white text-black border-white shadow-[0_4px_14px_rgba(255,255,255,0.2)]'
-                    : 'bg-white/[0.07] text-zinc-200 border-white/[0.06] hover:bg-white/[0.14] hover:text-white'
+                    ? 'bg-zinc-900 text-white border-zinc-900 shadow-[0_4px_14px_rgba(0,0,0,0.18)] dark:bg-white dark:text-black dark:border-white dark:shadow-[0_4px_14px_rgba(255,255,255,0.2)]'
+                    : 'bg-white/75 text-zinc-800 border-zinc-900/10 hover:bg-white hover:text-zinc-950 dark:bg-white/[0.06] dark:text-zinc-200 dark:border-white/[0.06] dark:hover:bg-white/[0.14] dark:hover:text-white'
                 }`}
               >
                 {vibe.label}
@@ -234,7 +286,7 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
             type="button"
             onClick={onOpenAudioSettings}
             aria-label="Studio EQ"
-            className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 min-h-[36px] rounded-full bg-[#EF4444]/15 hover:bg-[#EF4444]/25 border border-[#EF4444]/35 text-xs font-semibold text-white transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 min-h-[36px] rounded-full bg-[#EF4444]/12 hover:bg-[#EF4444]/20 border border-[#EF4444]/35 text-xs font-semibold text-zinc-900 dark:text-white transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-[#EF4444]" />
             <span className="sm:hidden">EQ</span>
@@ -271,10 +323,10 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                     handleQuickTileClick(item);
                   }
                 }}
-                className={`group relative h-12 sm:h-16 rounded-md overflow-hidden flex items-center gap-2 sm:gap-3 pr-2 sm:pr-12 transition-all active:scale-[0.985] cursor-pointer select-none border ${
+                className={`group relative h-12 sm:h-16 rounded-lg overflow-hidden flex items-center gap-2 sm:gap-3 pr-2 sm:pr-12 transition-all active:scale-[0.985] cursor-pointer select-none border backdrop-blur-none ${
                   isTrackActive
-                    ? 'bg-[#EF4444]/16 border-[#EF4444]/40 shadow-[0_6px_18px_-8px_rgba(239,68,68,0.45)]'
-                    : 'bg-white/[0.07] hover:bg-white/[0.14] border-white/[0.04]'
+                    ? 'bg-[#EF4444]/14 border-[#EF4444]/40 shadow-[0_6px_18px_-8px_rgba(239,68,68,0.4)]'
+                    : 'bg-white/75 hover:bg-white/95 border-zinc-900/10 dark:bg-white/[0.07] dark:hover:bg-white/[0.14] dark:border-white/[0.06]'
                 } ${isOfflineLocked ? 'opacity-50' : ''}`}
               >
                 {/* Left Square Cover / Emblem */}
@@ -297,7 +349,7 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                     alt={item.title}
                     youtubeId={item.youtubeId}
                     loading="eager"
-                    className="w-12 sm:w-16 h-full object-cover shrink-0 bg-zinc-900"
+                    className="w-12 sm:w-16 h-full object-cover shrink-0 bg-zinc-200 dark:bg-zinc-900"
                   />
                 )}
 
@@ -305,7 +357,9 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                 <div className="min-w-0 flex-1">
                   <div
                     className={`text-[11px] sm:text-sm font-bold leading-tight line-clamp-2 sm:line-clamp-none sm:truncate flex items-center gap-1.5 ${
-                      isTrackActive ? 'text-[#FF443A]' : 'text-white'
+                      isTrackActive
+                        ? 'text-[#DC2626] dark:text-[#FF443A]'
+                        : 'text-zinc-950 dark:text-white'
                     }`}
                   >
                     {isTrackActive && isPlaying && (
@@ -317,7 +371,7 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                     )}
                     <span className="truncate">{item.title}</span>
                   </div>
-                  <div className="hidden sm:block text-[11px] text-zinc-400 truncate mt-0.5">
+                  <div className="hidden sm:block text-[11px] text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
                     {item.subtitle}
                   </div>
                 </div>
@@ -348,18 +402,27 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
       </section>
 
       {/* Spotify-Style Today's Top Hits (Auto-Refreshed Daily Chart) */}
-      <section className="space-y-3" aria-label="Today's Top Hits">
+      <section
+        ref={dailyChartSectionRef}
+        className="space-y-3 scroll-mt-4"
+        aria-label="Today's Top Hits"
+      >
         <div className="flex items-end justify-between gap-3">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs text-zinc-400 mb-0.5">
+            <div className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400 mb-0.5">
               <TrendingUp className="w-3.5 h-3.5 text-[#EF4444] shrink-0" />
               <span>Daily Chart</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">Updated {dailyDateLabel}</span>
             </div>
-            <h2 className="font-display text-lg sm:text-2xl font-extrabold text-white tracking-tight truncate">
-              Today&apos;s Top Hits
-            </h2>
+            <div className="flex items-baseline gap-2.5 flex-wrap">
+              <h2 className="font-display text-lg sm:text-2xl font-extrabold text-zinc-950 dark:text-white tracking-tight truncate">
+                Today&apos;s Top Hits
+              </h2>
+              <span className="font-script text-xl sm:text-2xl text-[#DC2626] dark:text-[#FF6B63] leading-none">
+                Daily Selection
+              </span>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -370,7 +433,7 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                 disabled={isRefreshingDailyTop}
                 aria-label="Refresh daily top tracks"
                 title="Refresh today's top chart"
-                className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
+                className="w-8 h-8 rounded-full bg-zinc-900/[0.06] hover:bg-zinc-900/[0.12] dark:bg-white/[0.06] dark:hover:bg-white/[0.14] text-zinc-700 hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
               >
                 <RotateCw
                   className={`w-3.5 h-3.5 ${isRefreshingDailyTop ? 'animate-spin text-[#EF4444]' : ''}`}
@@ -380,7 +443,7 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
             <button
               type="button"
               onClick={() => (onOpenDailyChart ? onOpenDailyChart() : onNavigatePage('charts'))}
-              className="text-xs font-bold text-zinc-400 hover:text-white hover:underline transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="text-xs font-bold text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:underline transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               Show all
             </button>
@@ -449,7 +512,7 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
           </div>
 
           {/* Right Ranked Top 5 Songs of the Day */}
-          <div className="rounded-2xl bg-zinc-900/45 border border-white/[0.06] divide-y divide-white/[0.05] overflow-hidden flex flex-col justify-center">
+          <div className="rounded-2xl bg-white/80 dark:bg-zinc-900/55 border border-zinc-900/10 dark:border-white/[0.08] divide-y divide-zinc-900/[0.07] dark:divide-white/[0.05] overflow-hidden flex flex-col justify-center">
             {dailyChartLeadTracks.map((track, idx) => {
               const isCurrent =
                 currentTrack?.id === track.id ||
@@ -472,18 +535,20 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                   className={`group flex items-center gap-3 px-3 sm:px-4 min-h-[56px] py-2 transition-colors cursor-pointer ${
                     isCurrent
                       ? 'bg-[#EF4444]/12'
-                      : 'hover:bg-white/[0.05]'
+                      : 'hover:bg-zinc-900/[0.05] dark:hover:bg-white/[0.05]'
                   } ${isDisabled ? 'opacity-45' : ''}`}
                 >
                   <span
                     className={`w-5 text-center font-mono text-xs font-bold tabular-nums shrink-0 ${
-                      idx === 0 || isCurrent ? 'text-[#FF443A]' : 'text-zinc-400'
+                      idx === 0 || isCurrent
+                        ? 'text-[#DC2626] dark:text-[#FF443A]'
+                        : 'text-zinc-500 dark:text-zinc-400'
                     }`}
                   >
                     {idx + 1}
                   </span>
 
-                  <div className="relative w-10 h-10 rounded-md overflow-hidden bg-zinc-900 shrink-0">
+                  <div className="relative w-10 h-10 rounded-md overflow-hidden bg-zinc-200 dark:bg-zinc-900 shrink-0">
                     <CoverImage
                       src={track.thumbnail}
                       alt={track.title}
@@ -521,7 +586,9 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                   <div className="min-w-0 flex-1">
                     <div
                       className={`text-sm font-semibold truncate flex items-center gap-1.5 ${
-                        isCurrent ? 'text-[#FF443A]' : 'text-white'
+                        isCurrent
+                          ? 'text-[#DC2626] dark:text-[#FF443A]'
+                          : 'text-zinc-950 dark:text-white'
                       }`}
                     >
                       {isCurrent && isPlaying && (
@@ -533,12 +600,12 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                       )}
                       <span className="truncate">{track.title}</span>
                     </div>
-                    <div className="text-xs text-zinc-400 truncate mt-0.5">
+                    <div className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
                       {track.artist}
                     </div>
                   </div>
 
-                  <span className="text-xs font-mono tabular-nums text-zinc-400 shrink-0">
+                  <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400 shrink-0">
                     {track.durationFormatted}
                   </span>
                 </div>
@@ -551,15 +618,20 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
       {/* Row 1 — Trending Tracks Shelf */}
       <section className="space-y-3" aria-label="Trending Tracks">
         <div className="flex items-baseline justify-between gap-3">
-          <h2 className="font-display text-lg sm:text-2xl font-extrabold text-white tracking-tight">
-            {activeVibe === 'all'
-              ? 'Trending Tracks'
-              : `${HOME_VIBES.find((v) => v.id === activeVibe)?.label || 'Trending'}`}
-          </h2>
+          <div className="flex items-baseline gap-2.5 flex-wrap">
+            <h2 className="font-display text-lg sm:text-2xl font-extrabold text-zinc-950 dark:text-white tracking-tight">
+              {activeVibe === 'all'
+                ? 'Trending Tracks'
+                : `${HOME_VIBES.find((v) => v.id === activeVibe)?.label || 'Trending'}`}
+            </h2>
+            <span className="font-script text-xl sm:text-2xl text-[#DC2626] dark:text-[#FF6B63] leading-none">
+              Curated Waves
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => onNavigatePage('charts')}
-            className="text-xs font-bold text-zinc-400 hover:text-white hover:underline transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="text-xs font-bold text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:underline transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             Show all
           </button>
@@ -585,13 +657,13 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                     onInspectTrack(track, trendingTracks);
                   }
                 }}
-                className={`group w-[148px] sm:w-[168px] md:w-auto shrink-0 p-2.5 sm:p-3 rounded-xl transition-all active:scale-[0.98] cursor-pointer flex flex-col border ${
+                className={`group w-[148px] sm:w-[168px] md:w-auto shrink-0 p-2.5 sm:p-3 rounded-xl transition-all active:scale-[0.98] cursor-pointer flex flex-col border backdrop-blur-none ${
                   isCurrent
-                    ? 'bg-[#EF4444]/12 border-[#EF4444]/35 shadow-[0_12px_28px_-14px_rgba(239,68,68,0.5)]'
-                    : 'bg-zinc-900/45 hover:bg-zinc-800/80 border-transparent hover:border-white/[0.08]'
+                    ? 'bg-[#EF4444]/12 border-[#EF4444]/35 shadow-[0_12px_28px_-14px_rgba(239,68,68,0.45)]'
+                    : 'bg-white/75 hover:bg-white/95 border-zinc-900/10 dark:bg-zinc-900/48 dark:hover:bg-zinc-800/80 dark:border-white/[0.04] dark:hover:border-white/[0.1]'
                 } ${isDisabled ? 'opacity-45' : ''}`}
               >
-                <div className="relative aspect-square w-full rounded-lg overflow-hidden bg-zinc-900 mb-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.55)]">
+                <div className="relative aspect-square w-full rounded-lg overflow-hidden bg-zinc-200 dark:bg-zinc-900 mb-2.5 shadow-[0_8px_22px_rgba(0,0,0,0.22)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.55)]">
                   <CoverImage
                     src={track.thumbnail}
                     alt={track.title}
@@ -631,7 +703,9 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
 
                 <div
                   className={`text-sm font-semibold truncate flex items-center gap-1.5 ${
-                    isCurrent ? 'text-[#FF443A]' : 'text-white'
+                    isCurrent
+                      ? 'text-[#DC2626] dark:text-[#FF443A]'
+                      : 'text-zinc-950 dark:text-white'
                   }`}
                 >
                   {isCurrent && isPlaying && (
@@ -643,7 +717,7 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                   )}
                   <span className="truncate">{track.title}</span>
                 </div>
-                <div className="text-xs text-zinc-400 truncate mt-0.5">
+                <div className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
                   {track.artist}
                 </div>
               </div>
@@ -655,13 +729,13 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
       {/* Row 2 — Popular Artists Shelf (Circular Portraits) */}
       <section className="space-y-3" aria-label="Popular Artists">
         <div className="flex items-baseline justify-between gap-3">
-          <h2 className="font-display text-lg sm:text-2xl font-extrabold text-white tracking-tight">
+          <h2 className="font-display text-lg sm:text-2xl font-extrabold text-zinc-950 dark:text-white tracking-tight">
             Popular Artists
           </h2>
           <button
             type="button"
             onClick={() => onNavigatePage('charts')}
-            className="text-xs font-bold text-zinc-400 hover:text-white hover:underline transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="text-xs font-bold text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:underline transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             Show all
           </button>
@@ -693,12 +767,12 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                     onSelectArtist(artist.name);
                   }
                 }}
-                className={`group w-[144px] sm:w-[164px] md:w-auto shrink-0 p-2.5 sm:p-3 rounded-xl bg-zinc-900/40 hover:bg-zinc-800/75 transition-all active:scale-[0.98] cursor-pointer flex flex-col ${
+                className={`group w-[144px] sm:w-[164px] md:w-auto shrink-0 p-2.5 sm:p-3 rounded-xl bg-white/75 hover:bg-white/95 border border-zinc-900/10 dark:bg-zinc-900/45 dark:hover:bg-zinc-800/75 dark:border-white/[0.04] backdrop-blur-none transition-all active:scale-[0.98] cursor-pointer flex flex-col ${
                   isDisabled ? 'opacity-45' : ''
                 }`}
               >
                 <div className="relative aspect-square w-full mb-2.5">
-                  <div className="w-full h-full rounded-full overflow-hidden bg-zinc-900 shadow-[0_8px_24px_rgba(0,0,0,0.6)]">
+                  <div className="w-full h-full rounded-full overflow-hidden bg-zinc-200 dark:bg-zinc-900 shadow-[0_8px_22px_rgba(0,0,0,0.22)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.6)]">
                     <CoverImage
                       src={artist.image}
                       alt={artist.name}
@@ -735,12 +809,14 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
 
                 <div
                   className={`text-sm font-semibold truncate ${
-                    isArtistCurrent ? 'text-[#EF4444]' : 'text-white'
+                    isArtistCurrent
+                      ? 'text-[#DC2626] dark:text-[#EF4444]'
+                      : 'text-zinc-950 dark:text-white'
                   }`}
                 >
                   {artist.name}
                 </div>
-                <div className="text-xs text-zinc-400 truncate mt-0.5">
+                <div className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
                   Artist
                 </div>
               </div>
@@ -752,13 +828,13 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
       {/* Row 3 — Explore Countries & World Mixes */}
       <section className="space-y-3" aria-label="Explore Countries and World Mixes">
         <div className="flex items-baseline justify-between gap-3">
-          <h2 className="font-display text-lg sm:text-2xl font-extrabold text-white tracking-tight">
+          <h2 className="font-display text-lg sm:text-2xl font-extrabold text-zinc-950 dark:text-white tracking-tight">
             Explore Countries &amp; World Mixes
           </h2>
           <button
             type="button"
             onClick={() => onNavigatePage('mixes')}
-            className="text-xs font-bold text-zinc-400 hover:text-white hover:underline transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="text-xs font-bold text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:underline transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             Show all
           </button>
@@ -777,19 +853,19 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
                   onOpenPlaylist(playlist.id);
                 }
               }}
-              className="group p-3 rounded-xl bg-zinc-900/55 hover:bg-zinc-800/80 border border-white/[0.04] flex items-center gap-3 transition-all active:scale-[0.985] cursor-pointer"
+              className="group p-3 rounded-xl bg-white/75 hover:bg-white/95 border border-zinc-900/10 dark:bg-zinc-900/55 dark:hover:bg-zinc-800/80 dark:border-white/[0.05] backdrop-blur-none flex items-center gap-3 transition-all active:scale-[0.985] cursor-pointer"
             >
               <CoverImage
                 src={playlist.coverImage}
                 alt={playlist.name}
                 youtubeId={playlist.tracks[0]?.youtubeId}
-                className="w-14 h-14 rounded-lg object-cover shrink-0 bg-zinc-900"
+                className="w-14 h-14 rounded-lg object-cover shrink-0 bg-zinc-200 dark:bg-zinc-900"
               />
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-bold text-white truncate">
+                <div className="text-sm font-bold text-zinc-950 dark:text-white truncate">
                   {playlist.name}
                 </div>
-                <div className="text-xs text-zinc-400 truncate mt-0.5">
+                <div className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
                   {playlist.regionLabel || 'Global'} · {playlist.tracks.length} tracks
                 </div>
               </div>
@@ -813,16 +889,16 @@ export const HomePage: React.FC<HomePageProps> = React.memo(({
           <button
             type="button"
             onClick={() => onNavigatePage('countries')}
-            className="group p-3 rounded-xl bg-gradient-to-br from-[#2B0A0D] to-zinc-900/90 hover:from-[#3A0E13] hover:to-zinc-800/90 border border-[#EF4444]/25 flex items-center gap-3 text-left transition-all active:scale-[0.985] cursor-pointer"
+            className="group p-3 rounded-xl bg-gradient-to-br from-[#FDE8E9] to-white/90 hover:from-[#FAD5D8] hover:to-white dark:from-[#2B0A0D] dark:to-zinc-900/90 dark:hover:from-[#3A0E13] dark:hover:to-zinc-800/90 border border-[#EF4444]/25 flex items-center gap-3 text-left transition-all active:scale-[0.985] cursor-pointer backdrop-blur-md"
           >
-            <div className="w-14 h-14 rounded-lg bg-[#EF4444]/18 border border-[#EF4444]/35 flex items-center justify-center text-[#EF4444] shrink-0">
+            <div className="w-14 h-14 rounded-lg bg-[#EF4444]/16 border border-[#EF4444]/35 flex items-center justify-center text-[#DC2626] dark:text-[#EF4444] shrink-0">
               <Globe2 className="w-6 h-6" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-bold text-white truncate">
+              <div className="text-sm font-bold text-zinc-950 dark:text-white truncate">
                 Browse Countries
               </div>
-              <div className="text-xs text-zinc-300 truncate mt-0.5 tabular-nums">
+              <div className="text-xs text-zinc-700 dark:text-zinc-300 truncate mt-0.5 tabular-nums">
                 {countriesCount} global music scenes
               </div>
             </div>

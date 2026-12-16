@@ -22,7 +22,6 @@ import { Track, RepeatMode } from '../types/music';
 import { formatDuration } from '../utils/formatters';
 import { computeSeekProgress } from '../utils/backgroundAudio';
 import { CoverImage } from './CoverImage';
-import { KiddwaveLogo } from './KiddwaveLogo';
 
 interface PlayerBarProps {
   currentTrack: Track | null;
@@ -136,38 +135,43 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
     }
   };
 
+  if (!currentTrack) {
+    return null;
+  }
+
   return (
     <footer
-      className="frame-3d-console backdrop-blur-xl text-[#A39E9F] select-none z-40 relative shrink-0 md:pb-[env(safe-area-inset-bottom)] transition-colors duration-700"
+      data-testid="player-bar"
+      className="animate-player-bar-enter frame-3d-console backdrop-blur-md rounded-2xl mx-2 sm:mx-3 mb-1.5 md:mb-2.5 text-zinc-600 dark:text-[#A39E9F] select-none z-40 relative shrink-0 overflow-hidden transition-colors duration-300"
       style={
-        accentRgb && currentTrack
-          ? { borderTopColor: `rgba(${accentRgb}, 0.42)` }
+        accentRgb
+          ? { borderColor: `rgba(${accentRgb}, 0.42)` }
           : undefined
       }
     >
-      {/* MOBILE MINI-PLAYER (< sm): Top-edge interactive scrubber + compact bar */}
+      {/* MOBILE MINI-PLAYER (< sm): Floating sleek console card with top-edge scrubber */}
       <div className="sm:hidden">
-        <div className="relative w-full h-1.5 bg-white/15 group cursor-pointer">
+        <div className="relative w-full h-1.5 bg-zinc-900/12 dark:bg-white/15 group cursor-pointer">
           <div
             className={`h-full bg-gradient-to-r from-[#DC2626] to-[#FF443A] ${
               isSeeking ? 'transition-none' : 'transition-[width] duration-150'
             }`}
             style={{ width: `${progressPercent}%` }}
           />
-          <div
-            data-testid="player-seek-thumb"
-            aria-hidden="true"
-            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full transition-transform ${
-              currentTrack
-                ? isSeeking
+          {currentTrack && (
+            <div
+              data-testid="player-seek-thumb"
+              aria-hidden="true"
+              className={`pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full transition-transform ${
+                isSeeking
                   ? 'w-4 h-4 bg-white border-2 border-[#EF4444] shadow-[0_0_14px_rgba(239,68,68,0.95)] scale-110'
                   : 'w-3 h-3 bg-white border-2 border-[#EF4444] shadow-[0_0_10px_rgba(239,68,68,0.75)]'
-                : 'w-2 h-2 bg-white/45 border border-white/30'
-            }`}
-            style={{
-              left: `calc(${progressPercent}% - ${(progressPercent / 100) * (isSeeking ? 16 : currentTrack ? 12 : 8)}px)`,
-            }}
-          />
+              }`}
+              style={{
+                left: `calc(${progressPercent}% - ${(progressPercent / 100) * (isSeeking ? 16 : 12)}px)`,
+              }}
+            />
+          )}
           <input
             type="range"
             min={0}
@@ -189,49 +193,45 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           />
         </div>
 
-        <div className="h-14 px-3 flex items-center justify-between gap-2">
+        <div className="h-[58px] px-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 flex-1 min-w-0">
-            {currentTrack ? (
-              <button
-                type="button"
-                onClick={onOpenExpandedCover}
-                className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
-                aria-label={`Open player for ${currentTrack.title}`}
+            <button
+              type="button"
+              onClick={onOpenExpandedCover}
+              className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+              aria-label={`Open player for ${currentTrack.title}`}
+            >
+              <div
+                className={`relative w-10 h-10 rounded-xl overflow-hidden shrink-0 transition-shadow ${
+                  isPlaying
+                    ? 'ring-2 ring-[#EF4444]/70 shadow-[0_4px_14px_rgba(239,68,68,0.4)]'
+                    : 'border border-zinc-900/10 dark:border-white/15'
+                }`}
               >
                 <CoverImage
                   src={currentTrack.thumbnail}
                   alt={currentTrack.title}
                   youtubeId={currentTrack.youtubeId}
                   loading="eager"
-                  className="w-10 h-10 rounded-lg object-cover bg-[#171213] border border-white/10 shrink-0"
+                  className="w-full h-full object-cover bg-zinc-200 dark:bg-[#171213]"
                 />
-                <div className="min-w-0 flex-1">
-                  <div className="text-[#F4F1F1] text-xs font-semibold truncate">
-                    {currentTrack.title}
-                  </div>
-                  <div className="text-[#A39E9F] text-[11px] truncate flex items-center gap-1.5">
-                    <span className="truncate">{currentTrack.artist}</span>
-                    {duration > 0 && (
-                      <span className="text-[10px] font-mono tabular-nums text-[#6F6A6B] shrink-0">
-                        · {formatDuration(displayTime)}/{formatDuration(duration)}
-                      </span>
-                    )}
-                  </div>
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-zinc-950 dark:text-[#F4F1F1] text-xs font-bold truncate">
+                  {currentTrack.title}
                 </div>
-              </button>
-            ) : (
-              <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                <KiddwaveLogo size={24} className="shrink-0 drop-shadow-[0_2px_8px_rgba(239,68,68,0.35)]" />
-                <div className="min-w-0">
-                  <span className="block text-xs font-semibold text-[#F4F1F1] truncate">
-                    Ready to stream
+                <div className="text-zinc-600 dark:text-[#A39E9F] text-[11px] truncate flex items-center gap-1.5">
+                  <span className="truncate font-medium text-[#DC2626] dark:text-[#FF6B63]">
+                    {currentTrack.artist}
                   </span>
-                  <span className="block text-[11px] text-[#6F6A6B] truncate">
-                    Select a global track
-                  </span>
+                  {duration > 0 && (
+                    <span className="text-[10px] font-mono tabular-nums text-zinc-500 dark:text-[#6F6A6B] shrink-0">
+                      · {formatDuration(displayTime)}/{formatDuration(duration)}
+                    </span>
+                  )}
                 </div>
               </div>
-            )}
+            </button>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -240,8 +240,10 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                 type="button"
                 onClick={() => onToggleLike(currentTrack)}
                 aria-label={isLiked ? 'Unlike track' : 'Like track'}
-                className={`min-w-[42px] min-h-[42px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                  isLiked ? 'text-[#EF4444]' : 'text-[#A39E9F] hover:text-white'
+                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                  isLiked
+                    ? 'text-[#EF4444]'
+                    : 'text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-900 dark:hover:text-white'
                 }`}
               >
                 <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
@@ -252,8 +254,10 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               type="button"
               onClick={onToggleQueue}
               aria-label="Open playback queue"
-              className={`min-w-[42px] min-h-[42px] flex items-center justify-center rounded-lg transition-colors cursor-pointer relative ${
-                isQueueOpen ? 'text-[#EF4444]' : 'text-[#A39E9F] hover:text-white'
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer relative ${
+                isQueueOpen
+                  ? 'text-[#EF4444]'
+                  : 'text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-900 dark:hover:text-white'
               }`}
             >
               <ListMusic className="w-4 h-4" />
@@ -269,7 +273,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               onClick={onNext}
               aria-label="Next track"
               disabled={!currentTrack}
-              className="min-w-[38px] min-h-[42px] flex items-center justify-center text-[#D0CBCC] hover:text-white disabled:opacity-35 cursor-pointer"
+              className="min-w-[36px] min-h-[40px] flex items-center justify-center text-zinc-700 dark:text-[#D0CBCC] hover:text-zinc-950 dark:hover:text-white disabled:opacity-35 cursor-pointer"
             >
               <SkipForward className="w-4 h-4 fill-current" />
             </button>
@@ -279,7 +283,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               onClick={onPlayPause}
               aria-label={isPlaying ? 'Pause' : 'Play'}
               disabled={!currentTrack}
-              className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center active:scale-95 transition-all disabled:opacity-35 cursor-pointer shadow-md"
+              className="w-10 h-10 rounded-full bg-gradient-to-br from-[#FF4B42] to-[#B91C1C] text-white flex items-center justify-center active:scale-95 transition-all disabled:opacity-35 cursor-pointer shadow-[0_6px_18px_rgba(239,68,68,0.45)]"
             >
               {isPlaying ? (
                 <Pause className="w-4 h-4 fill-current" />
@@ -291,110 +295,98 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
         </div>
       </div>
 
-      {/* DESKTOP / TABLET SPOTIFY-LAYOUT CONSOLE BAR (sm+) */}
+      {/* DESKTOP / TABLET FLOATING STUDIO CONSOLE BAR (sm+) */}
       <div className="hidden sm:flex h-[84px] px-4 lg:px-5 items-center justify-between gap-4">
-        {/* LEFT: Cover Art, Title/Artist, Favorite & Compact Offline Download Badge */}
+        {/* LEFT: Framed Artwork with Playing Halo, Title/Artist, Favorite & Download */}
         <div className="flex items-center gap-3 w-[30%] min-w-[220px] max-w-[360px]">
-          {currentTrack ? (
-            <>
-              <button
-                type="button"
-                onClick={onOpenExpandedCover}
-                title="Expand Now Playing"
-                aria-label={`Expand ${currentTrack.title}`}
-                className="relative group shrink-0 cursor-pointer rounded-lg overflow-hidden"
-              >
-                <CoverImage
-                  src={currentTrack.thumbnail}
-                  alt={currentTrack.title}
-                  youtubeId={currentTrack.youtubeId}
-                  loading="eager"
-                  className="w-14 h-14 rounded-lg object-cover bg-[#171213] border border-white/12 shadow-[0_6px_14px_rgba(0,0,0,0.6)] transition-transform group-hover:scale-105"
-                />
-              </button>
+          <button
+            type="button"
+            onClick={onOpenExpandedCover}
+            title="Expand Now Playing"
+            aria-label={`Expand ${currentTrack.title}`}
+            className={`relative group shrink-0 cursor-pointer rounded-xl overflow-hidden transition-all ${
+              isPlaying
+                ? 'ring-2 ring-[#EF4444]/65 shadow-[0_6px_22px_rgba(239,68,68,0.38)]'
+                : 'border border-zinc-900/12 dark:border-white/14 shadow-[0_6px_16px_rgba(0,0,0,0.35)]'
+            }`}
+          >
+            <CoverImage
+              src={currentTrack.thumbnail}
+              alt={currentTrack.title}
+              youtubeId={currentTrack.youtubeId}
+              loading="eager"
+              className="w-14 h-14 object-cover bg-zinc-200 dark:bg-[#171213] transition-transform duration-300 group-hover:scale-105"
+            />
+          </button>
 
-              <div className="min-w-0 flex-1">
-                <button
-                  type="button"
-                  onClick={onOpenExpandedCover}
-                  className="text-white text-sm font-semibold truncate hover:underline cursor-pointer flex items-center gap-2 text-left w-full"
-                >
-                  {isPlaying && (
-                    <span aria-hidden="true" className="inline-flex items-end gap-[2px] h-3 shrink-0">
-                      <span className="w-[2.5px] h-3 bg-[#EF4444] rounded-full eq-bar" />
-                      <span className="w-[2.5px] h-3 bg-[#FF5A52] rounded-full eq-bar eq-bar-delay-1" />
-                      <span className="w-[2.5px] h-3 bg-[#EF4444] rounded-full eq-bar eq-bar-delay-2" />
-                    </span>
-                  )}
-                  <span className="truncate">{currentTrack.title}</span>
-                </button>
-                <div className="text-xs text-[#A39E9F] truncate flex items-center gap-1.5 mt-0.5">
-                  <span className="truncate">{currentTrack.artist}</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onToggleLike(currentTrack)}
-                  aria-label={isLiked ? 'Unlike track' : 'Like track'}
-                  title={isLiked ? 'Remove from Favorites' : 'Save to Favorites'}
-                  className={`p-2 rounded-lg transition-colors cursor-pointer ${
-                    isLiked
-                      ? 'text-[#EF4444]'
-                      : 'text-[#A39E9F] hover:text-white hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleOfflineClick}
-                  aria-label={
-                    isSavedOffline
-                      ? 'Saved in App — click for download options'
-                      : 'Download to App or Phone'
-                  }
-                  title={
-                    typeof downloadProgress === 'number' && downloadProgress < 100
-                      ? `Downloading ${downloadProgress}%`
-                      : isSavedOffline
-                        ? 'Saved in App (click to save to device or remove)'
-                        : 'Save in App or download to Phone'
-                  }
-                  className={`p-2 rounded-lg transition-colors cursor-pointer ${
-                    isSavedOffline
-                      ? 'text-[#22C55E] hover:text-[#4ADE80]'
-                      : 'text-[#A39E9F] hover:text-white hover:bg-white/[0.06]'
-                  }`}
-                >
-                  {typeof downloadProgress === 'number' && downloadProgress < 100 ? (
-                    <span className="w-4 h-4 border-2 border-[#22C55E] border-t-transparent rounded-full animate-spin block" />
-                  ) : isSavedOffline ? (
-                    <CheckCircle2 className="w-4 h-4" />
-                  ) : (
-                    <ArrowDownCircle className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="flex items-center gap-3 text-[#6F6A6B]">
-              <KiddwaveLogo size={28} className="shrink-0 drop-shadow-[0_4px_10px_rgba(239,68,68,0.35)]" />
-              <div className="text-xs truncate">
-                <span className="block text-[#F4F1F1] font-semibold truncate">
-                  Ready to listen
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={onOpenExpandedCover}
+              className="text-zinc-950 dark:text-white text-sm font-bold truncate hover:underline cursor-pointer flex items-center gap-2 text-left w-full"
+            >
+              {isPlaying && (
+                <span aria-hidden="true" className="inline-flex items-end gap-[2px] h-3 shrink-0">
+                  <span className="w-[2.5px] h-3 bg-[#EF4444] rounded-full eq-bar" />
+                  <span className="w-[2.5px] h-3 bg-[#FF5A52] rounded-full eq-bar eq-bar-delay-1" />
+                  <span className="w-[2.5px] h-3 bg-[#EF4444] rounded-full eq-bar eq-bar-delay-2" />
                 </span>
-                <span className="block text-[#6F6A6B] truncate">
-                  Space to play · Arrows ±5s
-                </span>
-              </div>
+              )}
+              <span className="truncate">{currentTrack.title}</span>
+            </button>
+            <div className="text-xs font-semibold text-[#DC2626] dark:text-[#FF6B63] truncate mt-0.5">
+              {currentTrack.artist}
             </div>
-          )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onToggleLike(currentTrack)}
+              aria-label={isLiked ? 'Unlike track' : 'Like track'}
+              title={isLiked ? 'Remove from Favorites' : 'Add to Favorites'}
+              className={`p-2 rounded-xl transition-colors cursor-pointer ${
+                isLiked
+                  ? 'text-[#EF4444] bg-[#EF4444]/10'
+                  : 'text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.06]'
+              }`}
+            >
+              <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOfflineClick}
+              aria-label={
+                isSavedOffline
+                  ? 'Téléchargé — options de téléchargement'
+                  : 'Télécharger Audio ou MP4'
+              }
+              title={
+                typeof downloadProgress === 'number' && downloadProgress < 100
+                  ? `Téléchargement ${downloadProgress}%`
+                  : isSavedOffline
+                    ? 'Téléchargé (cliquer pour options)'
+                    : 'Télécharger (MP3 / MP4)'
+              }
+              className={`p-2 rounded-xl transition-colors cursor-pointer ${
+                isSavedOffline
+                  ? 'text-emerald-600 dark:text-[#22C55E] hover:text-emerald-500'
+                  : 'text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.06]'
+              }`}
+            >
+              {typeof downloadProgress === 'number' && downloadProgress < 100 ? (
+                <span className="w-4 h-4 border-2 border-[#22C55E] border-t-transparent rounded-full animate-spin block" />
+              ) : isSavedOffline ? (
+                <CheckCircle2 className="w-4 h-4" />
+              ) : (
+                <ArrowDownCircle className="w-4 h-4" />
+              )}
+            </button>
+          </div>
         </div>
 
-        {/* CENTER: Stacked Shuffle/Prev/Play/Next/Repeat + Interactive Progress Bar */}
+        {/* CENTER: Sculpted Crimson Play Medallion & Glowing Progress Scrubber */}
         <div className="flex flex-col items-center justify-center gap-1.5 flex-1 max-w-[560px]">
           <div className="flex items-center gap-3 sm:gap-4">
             <button
@@ -403,7 +395,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               title={isShuffle ? 'Shuffle Active' : 'Shuffle'}
               aria-label="Toggle shuffle"
               className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                isShuffle ? 'text-[#EF4444]' : 'text-[#A39E9F] hover:text-white'
+                isShuffle
+                  ? 'text-[#EF4444]'
+                  : 'text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-950 dark:hover:text-white'
               }`}
             >
               <Shuffle className="w-4 h-4" />
@@ -414,7 +408,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               onClick={onPrevious}
               aria-label="Previous track"
               disabled={!currentTrack}
-              className="p-1.5 text-[#D0CBCC] hover:text-white disabled:opacity-35 transition-colors cursor-pointer"
+              className="p-1.5 text-zinc-700 dark:text-[#D0CBCC] hover:text-zinc-950 dark:hover:text-white disabled:opacity-35 transition-colors cursor-pointer"
             >
               <SkipBack className="w-4 h-4 fill-current" />
             </button>
@@ -424,7 +418,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               onClick={onPlayPause}
               aria-label={isPlaying ? 'Pause' : 'Play'}
               disabled={!currentTrack}
-              className="w-9 h-9 rounded-full bg-white hover:scale-105 active:scale-95 text-black flex items-center justify-center transition-all shadow-[0_4px_14px_rgba(0,0,0,0.4)] disabled:opacity-35 cursor-pointer"
+              className={`w-10 h-10 rounded-full flex items-center justify-center transition-all hover:scale-105 active:scale-95 disabled:opacity-35 cursor-pointer ${
+                currentTrack
+                  ? 'bg-gradient-to-br from-[#FF4B42] to-[#B91C1C] text-white shadow-[0_8px_22px_rgba(239,68,68,0.48)]'
+                  : 'bg-zinc-900/15 dark:bg-white/15 text-zinc-600 dark:text-white/60'
+              }`}
             >
               {isPlaying ? (
                 <Pause className="w-4 h-4 fill-current" />
@@ -438,7 +436,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               onClick={onNext}
               aria-label="Next track"
               disabled={!currentTrack}
-              className="p-1.5 text-[#D0CBCC] hover:text-white disabled:opacity-35 transition-colors cursor-pointer"
+              className="p-1.5 text-zinc-700 dark:text-[#D0CBCC] hover:text-zinc-950 dark:hover:text-white disabled:opacity-35 transition-colors cursor-pointer"
             >
               <SkipForward className="w-4 h-4 fill-current" />
             </button>
@@ -448,7 +446,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               onClick={onToggleRepeat}
               aria-label={`Toggle repeat (currently ${repeatMode})`}
               className={`p-1.5 rounded-lg transition-colors cursor-pointer relative ${
-                repeatMode !== 'off' ? 'text-[#EF4444]' : 'text-[#A39E9F] hover:text-white'
+                repeatMode !== 'off'
+                  ? 'text-[#EF4444]'
+                  : 'text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-950 dark:hover:text-white'
               }`}
             >
               {repeatMode === 'one' ? (
@@ -461,14 +461,14 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
 
           {/* Interactive Progress Scrubber Row */}
           <div className="w-full flex items-center gap-2.5">
-            <span className="text-[11px] font-mono tabular-nums text-[#A39E9F] w-9 text-right shrink-0">
+            <span className="text-[11px] font-mono tabular-nums text-zinc-600 dark:text-[#A39E9F] w-9 text-right shrink-0">
               {formatDuration(displayTime)}
             </span>
 
             <div className="relative flex-1 h-4 flex items-center group cursor-pointer">
-              <div className="w-full h-1 rounded-full bg-white/18 overflow-hidden group-hover:h-1.5 transition-[height]">
+              <div className="w-full h-1.5 rounded-full bg-zinc-900/12 dark:bg-white/18 overflow-hidden group-hover:h-2 transition-[height]">
                 <div
-                  className={`h-full bg-white group-hover:bg-[#EF4444] rounded-full ${
+                  className={`h-full bg-gradient-to-r from-[#EF4444] to-[#FF6B63] dark:from-white dark:via-[#FF6B63] dark:to-[#EF4444] rounded-full ${
                     isSeeking ? 'transition-none' : 'transition-[width,background-color] duration-150'
                   }`}
                   style={{ width: `${progressPercent}%` }}
@@ -478,7 +478,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               {currentTrack && isSeeking && (
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute -top-7 px-2 py-0.5 rounded-md bg-[#161112] border border-[#EF4444]/60 text-[10px] font-mono font-semibold text-white shadow-lg tabular-nums whitespace-nowrap -translate-x-1/2"
+                  className="pointer-events-none absolute -top-7 px-2 py-0.5 rounded-md bg-zinc-900 dark:bg-[#161112] border border-[#EF4444]/60 text-[10px] font-mono font-semibold text-white shadow-lg tabular-nums whitespace-nowrap -translate-x-1/2"
                   style={{
                     left: `clamp(16px, ${progressPercent}%, calc(100% - 16px))`,
                   }}
@@ -490,13 +490,13 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               <div
                 data-testid="player-seek-thumb-desktop"
                 aria-hidden="true"
-                className={`pointer-events-none absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-white shadow transition-opacity ${
+                className={`pointer-events-none absolute top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#EF4444] shadow-[0_0_10px_rgba(239,68,68,0.65)] transition-opacity ${
                   currentTrack
                     ? 'opacity-0 group-hover:opacity-100'
                     : 'opacity-0'
                 }`}
                 style={{
-                  left: `calc(${progressPercent}% - ${(progressPercent / 100) * 12}px)`,
+                  left: `calc(${progressPercent}% - ${(progressPercent / 100) * 14}px)`,
                 }}
               />
 
@@ -521,13 +521,13 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               />
             </div>
 
-            <span className="text-[11px] font-mono tabular-nums text-[#6F6A6B] w-9 text-left shrink-0">
+            <span className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-[#6F6A6B] w-9 text-left shrink-0">
               {formatDuration(duration)}
             </span>
           </div>
         </div>
 
-        {/* RIGHT (Exact Spotify Order): Lyrics -> Queue -> Equalizer -> Volume Slider -> Full Screen */}
+        {/* RIGHT: Lyrics, Queue, Studio EQ, Volume Slider, Expand */}
         <div className="flex items-center justify-end gap-1.5 w-[30%] min-w-[230px]">
           <button
             type="button"
@@ -535,10 +535,10 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             disabled={!currentTrack}
             title="Lyrics"
             aria-label="Open live synced lyrics"
-            className={`p-2 rounded-lg transition-colors cursor-pointer disabled:opacity-35 ${
+            className={`p-2 rounded-xl transition-colors cursor-pointer disabled:opacity-35 ${
               isLyricsOpen
                 ? 'text-[#EF4444] bg-[#EF4444]/12'
-                : 'text-[#A39E9F] hover:text-white hover:bg-white/[0.06]'
+                : 'text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.06]'
             }`}
           >
             <Mic2 className="w-4 h-4" />
@@ -549,10 +549,10 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             onClick={onToggleQueue}
             title="Queue"
             aria-label="Open playback queue"
-            className={`p-2 rounded-lg transition-colors cursor-pointer relative ${
+            className={`p-2 rounded-xl transition-colors cursor-pointer relative ${
               isQueueOpen
                 ? 'text-[#EF4444] bg-[#EF4444]/12'
-                : 'text-[#A39E9F] hover:text-white hover:bg-white/[0.06]'
+                : 'text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.06]'
             }`}
           >
             <ListMusic className="w-4 h-4" />
@@ -568,10 +568,10 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             onClick={onOpenAudioSettings}
             title="Audio Engine & Equalizer"
             aria-label="Open audio engine and equalizer"
-            className={`p-2 rounded-lg transition-colors cursor-pointer ${
+            className={`p-2 rounded-xl transition-colors cursor-pointer ${
               isEqCustomized
                 ? 'text-[#EF4444] bg-[#EF4444]/12'
-                : 'text-[#A39E9F] hover:text-white hover:bg-white/[0.06]'
+                : 'text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.06]'
             }`}
           >
             <SlidersHorizontal className="w-4 h-4" />
@@ -582,7 +582,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               type="button"
               onClick={onToggleMute}
               aria-label={isMuted ? 'Unmute' : 'Mute'}
-              className="text-[#A39E9F] hover:text-white transition-colors cursor-pointer"
+              className="text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-950 dark:hover:text-white transition-colors cursor-pointer"
             >
               {isMuted || volume === 0 ? (
                 <VolumeX className="w-4 h-4" />
@@ -594,9 +594,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             </button>
 
             <div className="relative flex-1 flex items-center">
-              <div className="w-full h-1 bg-white/18 rounded-full overflow-hidden group-hover:h-1.5 transition-[height]">
+              <div className="w-full h-1.5 bg-zinc-900/15 dark:bg-white/18 rounded-full overflow-hidden group-hover:h-2 transition-[height]">
                 <div
-                  className="h-full bg-white group-hover:bg-[#EF4444] rounded-full transition-colors"
+                  className="h-full bg-zinc-800 dark:bg-white group-hover:bg-[#EF4444] rounded-full transition-colors"
                   style={{ width: `${volumePercent}%` }}
                 />
               </div>
@@ -618,7 +618,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             disabled={!currentTrack}
             title="Full screen player"
             aria-label="Open full screen player"
-            className="p-2 rounded-lg text-[#A39E9F] hover:text-white hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer"
+            className="p-2 rounded-xl text-zinc-500 dark:text-[#A39E9F] hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.06] disabled:opacity-35 transition-colors cursor-pointer"
           >
             <Maximize2 className="w-4 h-4" />
           </button>

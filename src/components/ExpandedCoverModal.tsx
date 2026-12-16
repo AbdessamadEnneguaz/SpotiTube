@@ -341,13 +341,13 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
                     onSaveOffline(track);
                   }
                 }}
-                aria-label={isSavedOffline ? 'Download options (saved in App)' : 'Download track to App or Phone'}
+                aria-label={isSavedOffline ? 'Téléchargé — options de téléchargement' : 'Télécharger Audio ou MP4'}
                 title={
                   typeof downloadProgress === 'number' && downloadProgress < 100
-                    ? `Downloading ${downloadProgress}%`
+                    ? `Téléchargement ${downloadProgress}%`
                     : isSavedOffline
-                      ? 'Saved in App (tap to save to Phone or remove)'
-                      : 'Save in App or Phone'
+                      ? 'Téléchargé (cliquer pour options)'
+                      : 'Télécharger (MP3 / MP4)'
                 }
                 className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 border ${
                   isSavedOffline
@@ -534,22 +534,31 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
               </button>
             </div>
 
-            {/* Inline Dynamic-Colored Spotify Mobile Lyrics Preview Card */}
+            {/* Inline Studio-Glass Synced Lyrics Preview Card */}
             <section
               aria-label="Inline lyrics preview"
-              style={{ backgroundColor: albumPalette.cardHex }}
-              className="w-full rounded-2xl p-4 sm:p-5 mt-4 border border-white/15 shadow-[0_16px_38px_rgba(0,0,0,0.45)] transition-colors duration-700 space-y-3"
+              style={{
+                background: `linear-gradient(155deg, rgba(${albumPalette.rgbTuple}, 0.58) 0%, rgba(16, 12, 14, 0.92) 100%)`,
+              }}
+              className="w-full rounded-2xl p-4 sm:p-5 mt-4 backdrop-blur-xl border border-white/18 shadow-[0_18px_42px_rgba(0,0,0,0.48)] transition-colors duration-700 space-y-3"
             >
               <div className="flex items-center justify-between gap-2">
-                <h2 className="font-sans text-sm font-extrabold text-white tracking-tight">
-                  Lyrics
-                </h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="font-display text-sm font-extrabold text-white tracking-tight">
+                    Lyrics
+                  </h2>
+                  {syncedLines.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-white/14 border border-white/16 text-[10px] font-mono font-bold text-white/90">
+                      AUTO-SYNC
+                    </span>
+                  )}
+                </div>
 
                 <button
                   type="button"
                   onClick={onOpenLyrics}
                   aria-label="Expand lyrics view"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/30 hover:bg-black/50 text-xs font-bold text-white transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/14 hover:bg-white/24 border border-white/15 text-xs font-bold text-white transition-colors cursor-pointer"
                 >
                   <span>Expand</span>
                   <Maximize2 className="w-3 h-3" />
@@ -561,7 +570,7 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
                   Loading synced lyrics...
                 </div>
               ) : previewSyncedLines.length > 0 ? (
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   {previewSyncedLines.map((line, i) => {
                     const isActivePreview = activeLyricIndex >= 0 && i === 0;
                     return (
@@ -569,10 +578,10 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
                         type="button"
                         key={`${line.time}-${i}`}
                         onClick={() => onSeek(Math.max(0, line.time - autoSyncOffset))}
-                        className={`block w-full text-left font-sans text-base sm:text-lg font-extrabold leading-snug tracking-tight transition-opacity cursor-pointer ${
+                        className={`block w-full text-left font-display leading-snug tracking-tight transition-all cursor-pointer ${
                           isActivePreview
-                            ? 'text-white opacity-100'
-                            : 'text-white/80 hover:text-white'
+                            ? 'rounded-xl bg-white/[0.14] backdrop-blur-md border border-white/20 px-3.5 py-2 text-base sm:text-lg font-extrabold text-white shadow-md'
+                            : 'px-2 py-0.5 text-sm sm:text-base font-bold text-white/65 hover:text-white'
                         }`}
                       >
                         {line.text}
@@ -585,7 +594,7 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
                   {previewPlainLines.map((line, idx) => (
                     <p
                       key={idx}
-                      className="font-sans text-sm sm:text-base font-extrabold leading-snug text-white/90"
+                      className="font-display text-sm sm:text-base font-bold leading-snug text-white/85"
                     >
                       {line}
                     </p>

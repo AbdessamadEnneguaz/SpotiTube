@@ -72,10 +72,19 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private val configuredAppHost: String? by lazy {
+        val raw = BuildConfig.APP_URL.takeIf { it.startsWith("https://") }
+            ?: runCatching { getString(R.string.app_url) }.getOrNull()?.takeIf { it.startsWith("https://") }
+        raw?.let { runCatching { Uri.parse(it).host?.lowercase() }.getOrNull() }
+    }
+
     private fun isAllowedAppUri(uri: Uri?): Boolean {
         val scheme = uri?.scheme?.lowercase() ?: return false
         val host = uri.host?.lowercase() ?: return false
-        return scheme == "https" && host in ALLOWED_APP_HOSTS
+        if (scheme != "https") return false
+        if (host in ALLOWED_APP_HOSTS) return true
+        if (configuredAppHost != null && host == configuredAppHost) return true
+        return host.endsWith(".vercel.app") || host.endsWith(".run.app")
     }
 
     private fun sanitizeBridgeArtworkUrl(raw: String?): String {
@@ -248,13 +257,23 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            setDownloadListener { url, _, _, _, _ ->
+            setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
                 val uri = try { Uri.parse(url) } catch (_: Exception) { null }
-                if (isAllowedAppUri(uri)) {
+                val path = uri?.path.orEmpty()
+                if (isAllowedAppUri(uri) && path.endsWith(".apk", ignoreCase = true)) {
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, uri))
                     } catch (_: Exception) {
                     }
+                } else if (isAllowedAppUri(uri) && ::nativeAudioDownloader.isInitialized) {
+                    Thread {
+                        nativeAudioDownloader.downloadUrlToDevice(
+                            rawUrl = url.orEmpty(),
+                            userAgent = userAgent.orEmpty(),
+                            contentDisposition = contentDisposition.orEmpty(),
+                            mimeType = mimetype.orEmpty()
+                        )
+                    }.start()
                 }
             }
             addJavascriptInterface(SpotiTubeBridge(), "SpotiTubeAndroid")
@@ -501,7 +520,12 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun fetchAudioBytesStart(videoId: String): String {
-            return spotiTubeDelegate.fetchAudioBytesStart(videoId)
+            return spotiTubeDelegate.fetchAudioBytesStart(videoId, "audio")
+        }
+
+        @JavascriptInterface
+        fun fetchAudioBytesStart(videoId: String, format: String): String {
+            return spotiTubeDelegate.fetchAudioBytesStart(videoId, format)
         }
 
         @JavascriptInterface
@@ -660,11 +684,29 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun fetchMediaBytesStart(videoId: String, format: String): String {
+            return fetchAudioBytesStart(videoId, format)
+        }
+
+        @JavascriptInterface
         fun fetchAudioBytesStart(videoId: String): String {
-            if (!isCurrentPageTrusted || !::nativeAudioDownloader.isInitialized) {
+            return fetchAudioBytesStart(videoId, "audio")
+        }
+
+        @JavascriptInterface
+        fun fetchAudioBytesStart(videoId: String, format: String): String {
+            if (!::nativeAudioDownloader.isInitialized) {
                 return "{\"ok\":false}"
             }
-            return nativeAudioDownloader.fetchAudioBytesStart(videoId)
+            var pageAllowed = isCurrentPageTrusted
+            if (!pageAllowed) {
+                val activeUri = try { Uri.parse(webView.url.orEmpty()) } catch (_: Exception) { null }
+                pageAllowed = isAllowedAppUri(activeUri)
+            }
+            if (!pageAllowed) {
+                return "{\"ok\":false}"
+            }
+            return nativeAudioDownloader.fetchAudioBytesStart(videoId, format)
         }
 
         @JavascriptInterface

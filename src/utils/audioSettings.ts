@@ -163,8 +163,8 @@ export function computeAutoHeadroomGain(eq: EqualizerSettings): number {
     eq.band3600Hz,
     eq.band14000Hz
   );
-  if (maxBoost <= 2) return 1.0;
-  const trimDb = Math.min(4.5, (maxBoost - 2) * 0.38);
+  if (maxBoost <= 3) return 1.0;
+  const trimDb = Math.min(2.2, (maxBoost - 3) * 0.25);
   return Math.pow(10, -trimDb / 20);
 }
 

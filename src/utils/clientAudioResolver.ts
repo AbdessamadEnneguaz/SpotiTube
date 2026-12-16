@@ -14,6 +14,8 @@ const mirrorAudioCache = new Map<string, { candidates: ResolvedAudioCandidate[];
 const failedMirrorCache = new Map<string, number>();
 const inFlightMirrorLookups = new Map<string, Promise<ResolvedAudioCandidate[]>>();
 
+export type ClientMediaFormat = 'audio' | 'mp4';
+
 const PIPED_MIRRORS = [
   'https://api.piped.private.coffee',
   'https://pipedapi.kavin.rocks',
@@ -25,6 +27,9 @@ const INVIDIOUS_MIRRORS = [
   'https://inv.nadeko.net',
   'https://invidious.nerdvpn.de',
   'https://yewtu.be',
+  'https://invidious.fdn.fr',
+  'https://iv.melmac.space',
+  'https://inv.tux.pizza',
 ];
 
 export function isSafeHttpsStreamUrl(raw: unknown): raw is string {
@@ -49,7 +54,8 @@ function isProxyHostUrl(rawUrl: string): boolean {
 export function rankAudioCandidates(
   candidates: ResolvedAudioCandidate[],
   canPlay?: CanPlayAudioFn,
-  preferProxy = false
+  preferProxy = false,
+  targetFormat: ClientMediaFormat = 'audio'
 ): ResolvedAudioCandidate[] {
   const seen = new Set<string>();
   const playable = candidates.filter((c) => {
@@ -69,6 +75,12 @@ export function rankAudioCandidates(
       const bProxy = isProxyHostUrl(b.url) ? 1 : 0;
       if (aProxy !== bProxy) return bProxy - aProxy;
     }
+    if (targetFormat === 'mp4') {
+      const aVideoMp4 = a.mimeType.toLowerCase().includes('video/mp4') ? 1 : 0;
+      const bVideoMp4 = b.mimeType.toLowerCase().includes('video/mp4') ? 1 : 0;
+      if (aVideoMp4 !== bVideoMp4) return bVideoMp4 - aVideoMp4;
+      return b.bitrate - a.bitrate;
+    }
     const aAudioMp4 = a.mimeType.toLowerCase().includes('audio/mp4') ? 2 : a.mimeType.toLowerCase().startsWith('audio/') ? 1 : 0;
     const bAudioMp4 = b.mimeType.toLowerCase().includes('audio/mp4') ? 2 : b.mimeType.toLowerCase().startsWith('audio/') ? 1 : 0;
     if (aAudioMp4 !== bAudioMp4) return bAudioMp4 - aAudioMp4;
@@ -80,18 +92,38 @@ export function selectBestAudioCandidate(
   candidates: ResolvedAudioCandidate[],
   canPlay?: CanPlayAudioFn
 ): ResolvedAudioCandidate | null {
-  return rankAudioCandidates(candidates, canPlay, false)[0] || null;
+  return rankAudioCandidates(candidates, canPlay, false, 'audio')[0] || null;
 }
 
 export function extractAudioCandidatesFromPipedPayload(
   data: unknown,
-  canPlay?: CanPlayAudioFn
+  canPlay?: CanPlayAudioFn,
+  targetFormat: ClientMediaFormat = 'audio'
 ): ResolvedAudioCandidate[] {
   if (!data || typeof data !== 'object') return [];
   const payload = data as { audioStreams?: unknown; videoStreams?: unknown };
   const streams = Array.isArray(payload.audioStreams) ? payload.audioStreams : [];
+  const videoStreams = Array.isArray(payload.videoStreams) ? payload.videoStreams : [];
 
   const candidates: ResolvedAudioCandidate[] = [];
+
+  if (targetFormat === 'mp4') {
+    for (const v of videoStreams) {
+      if (!v || typeof v !== 'object') continue;
+      const item = v as Record<string, unknown>;
+      const url = item.url;
+      const videoOnly = Boolean(item.videoOnly);
+      const rawMime = typeof item.mimeType === 'string' ? item.mimeType : '';
+      const mimeBase = rawMime.split(';')[0].trim().toLowerCase();
+      const bitrate = typeof item.bitrate === 'number' && Number.isFinite(item.bitrate) ? item.bitrate : 0;
+
+      if (!videoOnly && isSafeHttpsStreamUrl(url) && mimeBase === 'video/mp4') {
+        candidates.push({ url, mimeType: rawMime || mimeBase, bitrate });
+      }
+    }
+    return rankAudioCandidates(candidates, canPlay, false, 'mp4');
+  }
+
   for (const s of streams) {
     if (!s || typeof s !== 'object') continue;
     const item = s as Record<string, unknown>;
@@ -106,8 +138,8 @@ export function extractAudioCandidatesFromPipedPayload(
   }
 
   // Fallback to muxed (videoOnly === false) MP4 streams if audioStreams is empty
-  if (candidates.length === 0 && Array.isArray(payload.videoStreams)) {
-    for (const v of payload.videoStreams) {
+  if (candidates.length === 0) {
+    for (const v of videoStreams) {
       if (!v || typeof v !== 'object') continue;
       const item = v as Record<string, unknown>;
       const url = item.url;
@@ -122,28 +154,54 @@ export function extractAudioCandidatesFromPipedPayload(
     }
   }
 
-  return rankAudioCandidates(candidates, canPlay, false);
+  return rankAudioCandidates(candidates, canPlay, false, 'audio');
 }
 
 export function extractAudioFromPipedPayload(
   data: unknown,
   canPlay?: CanPlayAudioFn
 ): ResolvedAudioCandidate | null {
-  return extractAudioCandidatesFromPipedPayload(data, canPlay)[0] || null;
+  return extractAudioCandidatesFromPipedPayload(data, canPlay, 'audio')[0] || null;
 }
 
 export function extractAudioCandidatesFromInvidiousPayload(
   data: unknown,
   canPlay?: CanPlayAudioFn,
   mirrorBase?: string,
-  videoId?: string
+  videoId?: string,
+  targetFormat: ClientMediaFormat = 'audio'
 ): ResolvedAudioCandidate[] {
   if (!data || typeof data !== 'object') return [];
-  const formats = (data as { adaptiveFormats?: unknown }).adaptiveFormats;
+  const adaptive = (data as { adaptiveFormats?: unknown }).adaptiveFormats;
+  const formatStreams = (data as { formatStreams?: unknown }).formatStreams;
   const candidates: ResolvedAudioCandidate[] = [];
 
-  if (Array.isArray(formats)) {
-    for (const f of formats) {
+  if (targetFormat === 'mp4') {
+    if (Array.isArray(formatStreams)) {
+      for (const f of formatStreams) {
+        if (!f || typeof f !== 'object') continue;
+        const item = f as Record<string, unknown>;
+        const url = item.url;
+        const rawType = typeof item.type === 'string' ? item.type : 'video/mp4';
+        const mimeBase = rawType.split(';')[0].trim().toLowerCase();
+        const bitrate = Number.parseInt(String(item.bitrate || '0'), 10) || 0;
+        if (isSafeHttpsStreamUrl(url) && mimeBase.includes('video/mp4')) {
+          candidates.push({ url, mimeType: rawType || 'video/mp4', bitrate });
+        }
+      }
+    }
+    if (mirrorBase && videoId && isSafeHttpsStreamUrl(mirrorBase) && isValidYouTubeId(videoId)) {
+      candidates.push({
+        url: `${mirrorBase}/latest_version?id=${encodeURIComponent(videoId)}&itag=18&local=true`,
+        mimeType: 'video/mp4',
+        bitrate: 500000,
+      });
+    }
+    return rankAudioCandidates(candidates, canPlay, true, 'mp4');
+  }
+
+  if (Array.isArray(adaptive)) {
+    for (const f of adaptive) {
       if (!f || typeof f !== 'object') continue;
       const item = f as Record<string, unknown>;
       const url = item.url;
@@ -157,6 +215,20 @@ export function extractAudioCandidatesFromInvidiousPayload(
     }
   }
 
+  if (candidates.length === 0 && Array.isArray(formatStreams)) {
+    for (const f of formatStreams) {
+      if (!f || typeof f !== 'object') continue;
+      const item = f as Record<string, unknown>;
+      const url = item.url;
+      const rawType = typeof item.type === 'string' ? item.type : 'video/mp4';
+      const mimeBase = rawType.split(';')[0].trim().toLowerCase();
+      const bitrate = Number.parseInt(String(item.bitrate || '0'), 10) || 0;
+      if (isSafeHttpsStreamUrl(url) && mimeBase.includes('video/mp4')) {
+        candidates.push({ url, mimeType: rawType || 'video/mp4', bitrate });
+      }
+    }
+  }
+
   // Invidious local=true proxied endpoint avoids googlevideo CORS blocks on Blob downloads
   if (mirrorBase && videoId && isSafeHttpsStreamUrl(mirrorBase) && isValidYouTubeId(videoId)) {
     candidates.push({
@@ -166,7 +238,7 @@ export function extractAudioCandidatesFromInvidiousPayload(
     });
   }
 
-  return rankAudioCandidates(candidates, canPlay, true);
+  return rankAudioCandidates(candidates, canPlay, true, 'audio');
 }
 
 export function extractAudioFromInvidiousPayload(
@@ -179,18 +251,19 @@ export function extractAudioFromInvidiousPayload(
 async function queryPipedMirror(
   base: string,
   videoId: string,
-  canPlay?: CanPlayAudioFn
+  canPlay?: CanPlayAudioFn,
+  targetFormat: ClientMediaFormat = 'audio'
 ): Promise<ResolvedAudioCandidate[]> {
   try {
     const res = await fetch(`${base}/streams/${encodeURIComponent(videoId)}`, {
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(2500),
     });
     if (!res.ok) return [];
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) return [];
     const data = await res.json();
-    return extractAudioCandidatesFromPipedPayload(data, canPlay);
+    return extractAudioCandidatesFromPipedPayload(data, canPlay, targetFormat);
   } catch {
     return [];
   }
@@ -199,18 +272,19 @@ async function queryPipedMirror(
 async function queryInvidiousMirror(
   base: string,
   videoId: string,
-  canPlay?: CanPlayAudioFn
+  canPlay?: CanPlayAudioFn,
+  targetFormat: ClientMediaFormat = 'audio'
 ): Promise<ResolvedAudioCandidate[]> {
   try {
     const res = await fetch(`${base}/api/v1/videos/${encodeURIComponent(videoId)}`, {
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(2500),
     });
     if (!res.ok) return [];
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) return [];
     const data = await res.json();
-    return extractAudioCandidatesFromInvidiousPayload(data, canPlay, base, videoId);
+    return extractAudioCandidatesFromInvidiousPayload(data, canPlay, base, videoId, targetFormat);
   } catch {
     return [];
   }
@@ -222,67 +296,75 @@ export function clearClientMirrorCache(): void {
   inFlightMirrorLookups.clear();
 }
 
+async function raceMirrorGroup(
+  mirrors: string[],
+  fetcher: (base: string) => Promise<ResolvedAudioCandidate[]>
+): Promise<ResolvedAudioCandidate[]> {
+  try {
+    return await Promise.any(
+      mirrors.map(async (base) => {
+        const candidates = await fetcher(base);
+        if (candidates.length === 0) {
+          throw new Error('No candidates');
+        }
+        return candidates;
+      })
+    );
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Resolves multiple direct/proxied HTTPS audio stream candidates from the user's
+ * Resolves multiple direct/proxied HTTPS audio or MP4 stream candidates from the user's
  * browser IP across Piped & Invidious mirrors.
  */
 export async function resolveClientMirrorCandidates(
   videoId: string,
-  canPlay?: CanPlayAudioFn
+  canPlay?: CanPlayAudioFn,
+  targetFormat: ClientMediaFormat = 'audio'
 ): Promise<ResolvedAudioCandidate[]> {
   if (!isValidYouTubeId(videoId)) return [];
   if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
 
+  const cacheKey = `${videoId}:${targetFormat}`;
   const now = Date.now();
-  const cached = mirrorAudioCache.get(videoId);
+  const cached = mirrorAudioCache.get(cacheKey);
   if (cached && now < cached.expiresAt) {
     return cached.candidates;
   }
-  const failedUntil = failedMirrorCache.get(videoId);
+  const failedUntil = failedMirrorCache.get(cacheKey);
   if (failedUntil && now < failedUntil) {
     return [];
   }
 
-  const existing = inFlightMirrorLookups.get(videoId);
+  const existing = inFlightMirrorLookups.get(cacheKey);
   if (existing) return existing;
 
   const lookup = (async (): Promise<ResolvedAudioCandidate[]> => {
-    const collected: ResolvedAudioCandidate[] = [];
+    const [pipedList, invList] = await Promise.all([
+      raceMirrorGroup(PIPED_MIRRORS, (base) => queryPipedMirror(base, videoId, canPlay, targetFormat)),
+      raceMirrorGroup(INVIDIOUS_MIRRORS, (base) => queryInvidiousMirror(base, videoId, canPlay, targetFormat)),
+    ]);
+    const collected: ResolvedAudioCandidate[] =
+      pipedList.length > 0 ? pipedList : invList;
 
-    for (const base of PIPED_MIRRORS) {
-      const candidates = await queryPipedMirror(base, videoId, canPlay);
-      if (candidates.length > 0) {
-        collected.push(...candidates);
-        break;
-      }
-    }
-
-    if (collected.length === 0) {
-      for (const base of INVIDIOUS_MIRRORS) {
-        const candidates = await queryInvidiousMirror(base, videoId, canPlay);
-        if (candidates.length > 0) {
-          collected.push(...candidates);
-          break;
-        }
-      }
-    }
-
-    const ranked = rankAudioCandidates(collected, canPlay, true);
+    const ranked = rankAudioCandidates(collected, canPlay, true, targetFormat);
     if (ranked.length > 0) {
-      mirrorAudioCache.set(videoId, {
+      mirrorAudioCache.set(cacheKey, {
         candidates: ranked,
         expiresAt: Date.now() + MIRROR_CACHE_TTL_MS,
       });
       return ranked;
     }
 
-    failedMirrorCache.set(videoId, Date.now() + NEGATIVE_CACHE_TTL_MS);
+    failedMirrorCache.set(cacheKey, Date.now() + NEGATIVE_CACHE_TTL_MS);
     return [];
   })().finally(() => {
-    inFlightMirrorLookups.delete(videoId);
+    inFlightMirrorLookups.delete(cacheKey);
   });
 
-  inFlightMirrorLookups.set(videoId, lookup);
+  inFlightMirrorLookups.set(cacheKey, lookup);
   return lookup;
 }
 
@@ -292,8 +374,9 @@ export async function resolveClientMirrorCandidates(
  */
 export async function resolveClientMirrorAudio(
   videoId: string,
-  canPlay?: CanPlayAudioFn
+  canPlay?: CanPlayAudioFn,
+  targetFormat: ClientMediaFormat = 'audio'
 ): Promise<ResolvedAudioCandidate | null> {
-  const candidates = await resolveClientMirrorCandidates(videoId, canPlay);
+  const candidates = await resolveClientMirrorCandidates(videoId, canPlay, targetFormat);
   return candidates[0] || null;
 }

@@ -79,9 +79,9 @@ export const PWAInstallButton: React.FC = React.memo(() => {
       download={filename}
       aria-label="Download Kiddwave APK"
       title={apkInfo.sha256 ? `Download ${filename} (SHA-256 verified)` : `Download ${filename}`}
-      className="flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold bg-[#EF4444] hover:bg-[#DC2626] text-white transition-colors cursor-pointer shrink-0 whitespace-nowrap border border-[#F87171]/40 shadow-[0_4px_14px_rgba(239,68,68,0.34)]"
+      className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 h-7 sm:h-auto sm:py-2 rounded-full sm:rounded-xl text-[11px] sm:text-xs font-bold bg-[#EF4444] hover:bg-[#DC2626] text-white transition-colors cursor-pointer shrink-0 whitespace-nowrap border border-[#F87171]/40 shadow-[0_4px_14px_rgba(239,68,68,0.34)]"
     >
-      <Download className="w-3.5 h-3.5" />
+      <Download className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
       <span className="hidden md:inline">Install APK</span>
       <span className="md:hidden">APK</span>
     </a>

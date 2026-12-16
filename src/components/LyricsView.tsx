@@ -140,51 +140,82 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={track ? `Lyrics for ${track.title}` : 'Live Synced Lyrics'}
-      style={{
-        background: `linear-gradient(180deg, ${palette.baseHex} 0%, ${palette.cardHex} 56%, ${palette.darkHex} 100%)`,
-      }}
-      className={`fixed z-[60] flex flex-col transition-all duration-700 shadow-[0_28px_80px_rgba(0,0,0,0.95)] select-none text-white ${
+      className={`fixed z-[60] flex flex-col transition-all duration-500 shadow-[0_28px_80px_rgba(0,0,0,0.95)] select-none text-white overflow-hidden bg-[#080607] ${
         isFullScreen
           ? 'inset-0'
-          : 'top-0 right-0 bottom-0 sm:bottom-[84px] w-full sm:w-[460px] md:w-[520px] border-l border-white/10'
+          : 'top-0 right-0 bottom-0 sm:bottom-[88px] w-full sm:w-[460px] md:w-[540px] border-l border-white/12'
       }`}
     >
-      {/* Top Spotify-Style Header */}
-      <header className="relative px-4 sm:px-7 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3.5 flex items-center justify-between gap-3 bg-gradient-to-b from-black/35 to-transparent shrink-0">
-        {/* Compact Cover + Track Title & Artist */}
+      {/* Atmospheric Blurred Cover Backdrop + Studio Light Halo */}
+      <div aria-hidden="true" className="absolute inset-0 -z-10 overflow-hidden pointer-events-none">
+        {track && (
+          <CoverImage
+            src={track.thumbnail}
+            alt=""
+            youtubeId={track.youtubeId}
+            loading="eager"
+            className="w-full h-full object-cover blur-3xl scale-125 opacity-35"
+          />
+        )}
+        <div
+          className="absolute inset-0 transition-colors duration-700"
+          style={{
+            background: `radial-gradient(ellipse 85% 60% at 50% 18%, rgba(${palette.rgbTuple}, 0.56) 0%, rgba(11, 8, 10, 0.88) 58%, #070506 100%)`,
+          }}
+        />
+      </div>
+
+      {/* Floating Frosted Studio Header */}
+      <header className="relative px-4 sm:px-7 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3.5 flex items-center justify-between gap-3 bg-black/28 backdrop-blur-2xl border-b border-white/10 shrink-0">
         <div className="flex items-center gap-3 min-w-0 flex-1">
           {track ? (
-            <CoverImage
-              src={track.thumbnail}
-              alt={track.title}
-              youtubeId={track.youtubeId}
-              loading="eager"
-              className="w-10 h-10 rounded-lg object-cover shrink-0 bg-black/30 border border-white/15 shadow-md"
-            />
+            <div className="relative w-11 h-11 rounded-xl overflow-hidden shrink-0 border border-white/20 shadow-[0_6px_18px_rgba(0,0,0,0.45)]">
+              <CoverImage
+                src={track.thumbnail}
+                alt={track.title}
+                youtubeId={track.youtubeId}
+                loading="eager"
+                className="w-full h-full object-cover bg-black/30"
+              />
+              {isPlaying && (
+                <div className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/70 flex items-end gap-[2px] h-3.5">
+                  <span className="w-[2px] h-2.5 bg-[#EF4444] rounded-full eq-bar" />
+                  <span className="w-[2px] h-2.5 bg-white rounded-full eq-bar eq-bar-delay-1" />
+                  <span className="w-[2px] h-2.5 bg-[#EF4444] rounded-full eq-bar eq-bar-delay-2" />
+                </div>
+              )}
+            </div>
           ) : (
-            <div className="w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
               <Music className="w-4 h-4 text-white/80" />
             </div>
           )}
 
           <div className="min-w-0 flex-1">
-            <h2 className="font-sans text-sm sm:text-base font-bold text-white truncate">
-              {track ? track.title : 'Live Synced Lyrics'}
-            </h2>
-            <p className="text-xs text-white/75 font-medium truncate">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="font-display text-sm sm:text-base font-extrabold text-white truncate">
+                {track ? track.title : 'Live Synced Lyrics'}
+              </h2>
+              {hasSynced && (
+                <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-white/12 border border-white/18 text-[10px] font-mono font-bold tracking-wider text-white/90 shrink-0">
+                  AUTO-SYNC
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-white/75 font-medium truncate mt-0.5">
               {track ? track.artist : 'Select a track'}
             </p>
           </div>
         </div>
 
-        {/* Right Header Controls: Dock/Fullscreen, ChevronDown (Sync is 100% automatic) */}
+        {/* Right Header Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setIsFullScreen((prev) => !prev)}
             aria-label={isFullScreen ? 'Dock Lyrics Drawer' : 'Fullscreen Lyrics'}
             title={isFullScreen ? 'Dock side drawer' : 'Expand fullscreen'}
-            className="hidden sm:flex w-10 h-10 rounded-full bg-black/25 hover:bg-black/45 text-white/85 hover:text-white items-center justify-center transition-colors cursor-pointer"
+            className="hidden sm:flex w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 border border-white/12 text-white/90 hover:text-white items-center justify-center transition-colors cursor-pointer"
           >
             {isFullScreen ? (
               <Minimize2 className="w-4 h-4" />
@@ -198,24 +229,24 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
             onClick={onClose}
             aria-label="Close Lyrics View"
             title="Close Lyrics"
-            className="w-10 h-10 rounded-full bg-black/25 hover:bg-black/45 text-white flex items-center justify-center transition-colors cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 border border-white/12 text-white flex items-center justify-center transition-colors cursor-pointer"
           >
             <ChevronDown className="w-5 h-5" />
           </button>
         </div>
       </header>
 
-      {/* Scrollable Spotify Lyrics Canvas */}
+      {/* Scrollable Studio-Glass Lyrics Canvas with Soft Vertical Alpha Mask */}
       <div
         ref={containerRef}
         onWheel={pauseAutoScrollBriefly}
         onTouchMove={pauseAutoScrollBriefly}
-        className="flex-1 overflow-y-auto px-6 sm:px-10 py-10 sm:py-14 scrollbar-thin"
+        className="flex-1 overflow-y-auto px-5 sm:px-10 py-12 sm:py-16 scrollbar-none [mask-image:linear-gradient(to_bottom,transparent_0%,black_10%,black_88%,transparent_100%)]"
       >
         <div
           className={`mx-auto ${
             isFullScreen ? 'max-w-3xl' : 'max-w-md'
-          } space-y-5`}
+          } space-y-3 sm:space-y-4`}
         >
           {isLoading ? (
             <div className="py-24 flex flex-col items-center justify-center gap-3 text-white/80">
@@ -237,12 +268,12 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                     userScrollPauseUntilRef.current = 0;
                     onSeek(Math.max(0, line.time - autoSyncOffset));
                   }}
-                  className={`block w-full text-left font-sans text-2xl md:text-4xl font-extrabold leading-snug tracking-tight origin-left transition-all duration-200 cursor-pointer focus:outline-none focus-visible:underline ${
+                  className={`block w-full text-left font-display leading-snug tracking-tight origin-left transition-all duration-300 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
                     isActive
-                      ? 'text-white opacity-100 scale-[1.02]'
+                      ? 'rounded-2xl bg-white/[0.13] backdrop-blur-md border border-white/22 shadow-[0_14px_38px_rgba(0,0,0,0.35)] px-5 py-3.5 text-2xl sm:text-3xl md:text-4xl font-extrabold text-white scale-[1.02]'
                       : isPast
-                        ? 'text-white/35 hover:text-white/80'
-                        : 'text-white/60 hover:text-white'
+                        ? 'px-3 py-1.5 text-xl sm:text-2xl md:text-3xl font-bold text-white/32 hover:text-white/80'
+                        : 'px-3 py-1.5 text-xl sm:text-2xl md:text-3xl font-bold text-white/62 hover:text-white'
                   }`}
                 >
                   {line.text}
@@ -250,11 +281,11 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
               );
             })
           ) : plainLines.length > 0 ? (
-            <div className="space-y-4">
+            <div className="rounded-3xl bg-white/[0.06] backdrop-blur-md border border-white/12 p-6 sm:p-8 space-y-4">
               {plainLines.map((line, idx) => (
                 <p
                   key={idx}
-                  className={`font-sans text-xl md:text-3xl font-extrabold leading-snug tracking-tight text-white/90 ${
+                  className={`font-display text-xl md:text-3xl font-bold leading-snug tracking-tight text-white/90 ${
                     line.trim() === '' ? 'h-4' : ''
                   }`}
                 >
@@ -264,7 +295,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
             </div>
           ) : (
             <div className="text-white/80 py-24 flex flex-col items-center text-center gap-3 px-4">
-              <div className="w-12 h-12 rounded-2xl bg-black/25 border border-white/15 flex items-center justify-center text-white">
+              <div className="w-12 h-12 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center text-white">
                 <Music className="w-6 h-6" />
               </div>
               <p className="text-lg font-bold text-white">
@@ -278,15 +309,15 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
         </div>
       </div>
 
-      {/* Bottom Floating Translucent Glass Mini-Controls */}
-      <div className="bg-black/35 backdrop-blur-2xl border-t border-white/10 px-5 sm:px-8 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] shrink-0">
-        <div className="max-w-2xl mx-auto space-y-2.5">
+      {/* Floating Translucent Glass Transport Dock */}
+      <div className="px-4 sm:px-8 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 shrink-0">
+        <div className="max-w-xl mx-auto rounded-3xl bg-black/45 backdrop-blur-2xl border border-white/14 shadow-[0_18px_46px_rgba(0,0,0,0.55)] px-5 py-3.5 space-y-2.5">
           {/* Interactive Progress Scrubber */}
           <div className="space-y-1">
             <div className="relative h-5 flex items-center group cursor-pointer">
-              <div className="w-full h-1.5 rounded-full bg-white/25 overflow-hidden">
+              <div className="w-full h-1.5 rounded-full bg-white/20 overflow-hidden">
                 <div
-                  className="h-full bg-white rounded-full transition-[width] duration-100"
+                  className="h-full bg-gradient-to-r from-white via-[#FF6B63] to-[#EF4444] rounded-full transition-[width] duration-100"
                   style={{ width: `${progressPercent}%` }}
                 />
               </div>
@@ -333,14 +364,14 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
             </div>
             <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-white/75">
               <span>{formatDuration(displayTime)}</span>
-              <span className="font-sans text-[10px] font-semibold tracking-wide text-white/60 uppercase">
+              <span className="font-sans text-[10px] font-semibold tracking-wider text-white/60 uppercase">
                 {hasSynced ? 'Auto-Synced · LRCLIB' : lyricsData.plainText ? 'Lyrics · LRCLIB' : 'LRCLIB'}
               </span>
               <span>{formatDuration(effectiveDuration)}</span>
             </div>
           </div>
 
-          {/* Centered Play / Pause Circular White Spotify Button */}
+          {/* Centered Play / Pause Circular White Button */}
           <div className="flex items-center justify-center">
             <button
               type="button"

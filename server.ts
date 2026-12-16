@@ -1,15 +1,24 @@
 import express, { Request, Response, NextFunction } from 'express';
+import { spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { resolveApkDownloadConfig } from './src/utils/apkDownload.js';
 import {
   isBlockedUserAgent,
   isSafeUpstreamAudioUrl,
+  safeFetchWithValidatedRedirects,
+  sanitizeDownloadFilename,
   verifyServerRequestSignature,
 } from './lib/requestGuard.js';
+import {
+  fetchHlsFmp4Buffer,
+  resolveFallbackAudioStream,
+  sanitizeTrackHints,
+} from './lib/fallbackAudio.js';
 import {
   isSearchRateLimited,
   sanitizeSearchQuery,
@@ -17,6 +26,7 @@ import {
 } from './lib/youtubeSearch.js';
 import {
   AUDIO_CHUNK_BYTES,
+  AudioStreamFormat,
   isValidAudioVideoId,
   markYoutubeAudioCooldown,
   resolveAudioStreamWithStatus,
@@ -38,7 +48,7 @@ app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
 // Security: Slowloris / slow-HTTP protection timeouts
-httpServer.requestTimeout = 15000;
+httpServer.requestTimeout = 60000;
 httpServer.headersTimeout = 10000;
 httpServer.keepAliveTimeout = 5000;
 
@@ -85,7 +95,7 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
       "img-src 'self' data: blob: https://i.ytimg.com https://img.youtube.com https://images.unsplash.com https://upload.wikimedia.org https://thumb.wikimedia.org",
       "frame-src https://www.youtube.com https://www.youtube-nocookie.com",
       "media-src 'self' data: blob: https:",
-      "connect-src 'self' blob: ws: wss: https://lrclib.net https://pipedapi.kavin.rocks https://pipedapi.adminforge.de https://api.piped.private.coffee https://pipedapi.ducks.party https://inv.nadeko.net https://invidious.nerdvpn.de https://yewtu.be https://*.googlevideo.com https://i.ytimg.com https://images.unsplash.com",
+      "connect-src 'self' blob: ws: wss: https://lrclib.net https://pipedapi.kavin.rocks https://pipedapi.adminforge.de https://api.piped.private.coffee https://pipedapi.ducks.party https://inv.nadeko.net https://invidious.nerdvpn.de https://yewtu.be https://invidious.fdn.fr https://iv.melmac.space https://inv.tux.pizza https://*.googlevideo.com https://i.ytimg.com https://images.unsplash.com",
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'"
@@ -264,7 +274,210 @@ app.get('/api/artist', async (req: Request, res: Response) => {
   }
 });
 
-// Background Audio Stream API (probe & bounded HTTP 206 Range chunks for mobile background playback)
+const MAX_DOWNLOAD_BYTES = 48 * 1024 * 1024;
+const HLS_BUFFER_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_HLS_BUFFER_ENTRIES = 6;
+const hlsBufferCache = new Map<
+  string,
+  { buffer: Buffer; mimeType: string; expiresAt: number }
+>();
+const inFlightHlsBuffers = new Map<
+  string,
+  Promise<{ buffer: Buffer; mimeType: string } | null>
+>();
+
+async function resolveHlsBufferWithCache(
+  videoId: string,
+  format: AudioStreamFormat,
+  m3u8Url: string
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  const key = `${videoId}:${format}`;
+  const now = Date.now();
+  const cached = hlsBufferCache.get(key);
+  if (cached && now < cached.expiresAt) {
+    return { buffer: cached.buffer, mimeType: cached.mimeType };
+  }
+
+  const inflight = inFlightHlsBuffers.get(key);
+  if (inflight) return inflight;
+
+  const job = (async () => {
+    const assembled = await fetchHlsFmp4Buffer(m3u8Url, MAX_DOWNLOAD_BYTES);
+    if (!assembled) return null;
+    if (hlsBufferCache.size >= MAX_HLS_BUFFER_ENTRIES) {
+      const oldest = hlsBufferCache.keys().next().value;
+      if (oldest !== undefined) hlsBufferCache.delete(oldest);
+    }
+    hlsBufferCache.set(key, {
+      buffer: assembled.buffer,
+      mimeType: assembled.mimeType,
+      expiresAt: Date.now() + HLS_BUFFER_CACHE_TTL_MS,
+    });
+    return assembled;
+  })().finally(() => {
+    inFlightHlsBuffers.delete(key);
+  });
+
+  inFlightHlsBuffers.set(key, job);
+  return job;
+}
+
+function extFromAudioMime(mimeType: string, requestedFormat: string): string {
+  const lower = (mimeType || '').toLowerCase();
+  if (lower.includes('video/mp4') || requestedFormat === 'mp4') return 'mp4';
+  if (lower.includes('mpeg') || lower.includes('mp3')) return 'mp3';
+  if (lower.includes('webm')) return 'webm';
+  if (lower.includes('ogg') || lower.includes('opus')) return 'ogg';
+  return 'm4a';
+}
+
+function runFfmpegFileCommand(args: string[], timeoutMs = 25000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const ff = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'], shell: false });
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          ff.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        reject(new Error('ffmpeg timeout'));
+      }
+    }, timeoutMs);
+
+    ff.on('error', (err) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    ff.on('close', (code) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`ffmpeg exited with code ${code}`));
+      }
+    });
+  });
+}
+
+function transcodeBufferToMp3(inputBuffer: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const ff = spawn(
+      'ffmpeg',
+      ['-loglevel', 'error', '-i', 'pipe:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '192k', '-f', 'mp3', 'pipe:1'],
+      { stdio: ['pipe', 'pipe', 'pipe'], shell: false }
+    );
+    const outChunks: Buffer[] = [];
+    let outLen = 0;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          ff.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        reject(new Error('ffmpeg timeout'));
+      }
+    }, 25000);
+
+    ff.stdout.on('data', (chunk: Buffer) => {
+      outLen += chunk.length;
+      if (outLen <= MAX_DOWNLOAD_BYTES) {
+        outChunks.push(chunk);
+      }
+    });
+    ff.on('error', (err) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    ff.on('close', (code) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      if (code === 0 && outChunks.length > 0) {
+        resolve(Buffer.concat(outChunks));
+      } else {
+        reject(new Error(`ffmpeg exited with code ${code}`));
+      }
+    });
+    ff.stdin.on('error', () => {
+      // handled on close/error
+    });
+    ff.stdin.end(inputBuffer);
+  });
+}
+
+async function muxCoverAudioToMp4(audioBuf: Buffer, videoId: string): Promise<Buffer> {
+  const token = crypto.randomUUID();
+  const tmpDir = os.tmpdir();
+  const audioPath = path.join(tmpDir, `kw-aud-${token}.bin`);
+  const coverPath = path.join(tmpDir, `kw-cov-${token}.jpg`);
+  const outPath = path.join(tmpDir, `kw-out-${token}.mp4`);
+  let hasCover = false;
+
+  try {
+    await fs.promises.writeFile(audioPath, audioBuf);
+    try {
+      const coverUrl = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+      const covRes = await fetch(coverUrl, { signal: AbortSignal.timeout(3000) });
+      if (covRes.ok) {
+        const covBuf = Buffer.from(await covRes.arrayBuffer());
+        if (covBuf.length > 256 && covBuf.length <= 2 * 1024 * 1024) {
+          await fs.promises.writeFile(coverPath, covBuf);
+          hasCover = true;
+        }
+      }
+    } catch {
+      // Fallback to solid dark gradient canvas if cover fetch fails
+    }
+
+    const args = hasCover
+      ? [
+          '-loglevel', 'error',
+          '-loop', '1', '-framerate', '1', '-i', coverPath,
+          '-i', audioPath,
+          '-vf', 'scale=720:720:force_original_aspect_ratio=decrease,pad=720:720:(ow-iw)/2:(oh-ih)/2:color=#14090b',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k',
+          '-shortest', '-movflags', '+faststart', '-y', outPath,
+        ]
+      : [
+          '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'color=c=#14090b:s=720x720:r=1',
+          '-i', audioPath,
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k',
+          '-shortest', '-movflags', '+faststart', '-y', outPath,
+        ];
+
+    await runFfmpegFileCommand(args, 25000);
+    const outBuf = await fs.promises.readFile(outPath);
+    if (outBuf.length < 1024 || outBuf.length > MAX_DOWNLOAD_BYTES) {
+      throw new Error('Invalid generated MP4 size');
+    }
+    return outBuf;
+  } finally {
+    await Promise.allSettled([
+      fs.promises.unlink(audioPath),
+      fs.promises.unlink(coverPath),
+      fs.promises.unlink(outPath),
+    ]);
+  }
+}
+
+// Background Audio Stream API (probe, bounded HTTP 206 Range chunks, & full MP3/M4A/MP4 downloads)
 app.get('/api/audio', async (req: Request, res: Response) => {
   if (isBlockedUserAgent(req.headers['user-agent'])) {
     return res.status(403).json({ error: 'Automated requests are not permitted.' });
@@ -296,12 +509,17 @@ app.get('/api/audio', async (req: Request, res: Response) => {
   }
 
   const isProbe = req.query.probe === '1';
+  const isDownload = req.query.download === '1';
+  const requestedFormat =
+    typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'audio';
+  const streamFormat: AudioStreamFormat = requestedFormat === 'mp4' ? 'mp4' : 'audio';
+  const hints = sanitizeTrackHints(req.query.title, req.query.artist, req.query.dur);
 
   if (!isValidAudioVideoId(videoId)) {
     return res.status(400).json({ error: 'Invalid video ID.' });
   }
 
-  const { stream, rateLimited } = await resolveAudioStreamWithStatus(videoId);
+  let { stream, rateLimited } = await resolveAudioStreamWithStatus(videoId, streamFormat, hints);
   if (isProbe) {
     res.setHeader('Cache-Control', 'no-store');
     if (!stream && rateLimited) {
@@ -313,9 +531,17 @@ app.get('/api/audio', async (req: Request, res: Response) => {
         error: 'Audio providers are temporarily busy. Please try again in a few moments.',
       });
     }
+    const probeMime = stream
+      ? requestedFormat === 'mp3'
+        ? 'audio/mpeg'
+        : requestedFormat === 'mp4'
+          ? 'video/mp4'
+          : stream.mimeType
+      : null;
     return res.json({
       available: Boolean(stream),
-      mimeType: stream?.mimeType || null
+      mimeType: probeMime,
+      fallbackSource: stream?.source && stream.source !== 'youtube' ? stream.source : null,
     });
   }
 
@@ -330,14 +556,149 @@ app.get('/api/audio', async (req: Request, res: Response) => {
     return res.status(404).json({ error: 'Audio stream unavailable.' });
   }
 
+  if (isDownload) {
+    try {
+      let outBuf: Buffer | null = null;
+      let baseMime = stream.mimeType;
+
+      if (stream.kind === 'hls') {
+        const assembled = await resolveHlsBufferWithCache(videoId, streamFormat, stream.url);
+        if (!assembled) {
+          invalidateAudioStreamCache(videoId);
+          return res.status(502).json({ error: 'Download stream assembly failed.' });
+        }
+        outBuf = assembled.buffer;
+        baseMime = assembled.mimeType;
+      } else {
+        let upstream = await safeFetchWithValidatedRedirects(stream.url, {
+          signal: AbortSignal.timeout(25000),
+        });
+
+        if ((upstream.status === 429 || upstream.status === 403) && hints && stream.source === 'youtube') {
+          invalidateAudioStreamCache(videoId);
+          markYoutubeAudioCooldown();
+          const fb = await resolveFallbackAudioStream(hints);
+          if (fb && isSafeUpstreamAudioUrl(fb.url)) {
+            stream = {
+              url: fb.url,
+              mimeType: fb.mimeType,
+              contentLength: fb.contentLength,
+              expiresAt: fb.expiresAt,
+              kind: fb.kind,
+              source: fb.source,
+            };
+            if (fb.kind === 'hls') {
+              const assembled = await resolveHlsBufferWithCache(videoId, streamFormat, fb.url);
+              if (assembled) {
+                outBuf = assembled.buffer;
+                baseMime = assembled.mimeType;
+              }
+            } else {
+              upstream = await safeFetchWithValidatedRedirects(fb.url, {
+                signal: AbortSignal.timeout(25000),
+              });
+            }
+          }
+        }
+
+        if (!outBuf) {
+          if (upstream.status === 429 || upstream.status === 403) {
+            invalidateAudioStreamCache(videoId);
+            markYoutubeAudioCooldown();
+            res.setHeader('Retry-After', '15');
+            return res.status(503).json({
+              error: 'Audio providers are temporarily busy. Please try again in a few moments.',
+              rateLimited: true,
+            });
+          }
+
+          if (!upstream.ok && upstream.status !== 206) {
+            invalidateAudioStreamCache(videoId);
+            return res.status(502).json({ error: 'Download upstream failed.' });
+          }
+
+          outBuf = Buffer.from(await upstream.arrayBuffer());
+          baseMime = stream.mimeType;
+        }
+      }
+
+      if (!outBuf || outBuf.length === 0) {
+        return res.status(502).json({ error: 'Empty download response.' });
+      }
+      if (outBuf.length > MAX_DOWNLOAD_BYTES) {
+        outBuf = outBuf.subarray(0, MAX_DOWNLOAD_BYTES);
+      }
+
+      let outMime = baseMime;
+      let outExt = extFromAudioMime(baseMime, requestedFormat);
+
+      if (requestedFormat === 'mp3' && !outMime.includes('mpeg')) {
+        try {
+          const mp3Buf = await transcodeBufferToMp3(outBuf);
+          outBuf = mp3Buf;
+          outMime = 'audio/mpeg';
+          outExt = 'mp3';
+        } catch {
+          // Keep native verified stream if ffmpeg transcoding is unavailable
+        }
+      } else if (requestedFormat === 'mp4' && !outMime.includes('video/mp4')) {
+        try {
+          const mp4Buf = await muxCoverAudioToMp4(outBuf, videoId);
+          outBuf = mp4Buf;
+          outMime = 'video/mp4';
+          outExt = 'mp4';
+        } catch {
+          outExt = extFromAudioMime(baseMime, 'audio');
+        }
+      }
+
+      const rawFilename =
+        typeof req.query.filename === 'string' ? req.query.filename : `kiddwave-${videoId}`;
+      const safeName = sanitizeDownloadFilename(rawFilename, outExt);
+
+      res.status(200);
+      res.setHeader('Content-Type', outMime);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.setHeader('Content-Length', String(outBuf.length));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(outBuf);
+    } catch {
+      invalidateAudioStreamCache(videoId);
+      return res.status(502).json({ error: 'Download stream error.' });
+    }
+  }
+
+  if (stream.kind === 'hls') {
+    try {
+      const assembled = await resolveHlsBufferWithCache(videoId, streamFormat, stream.url);
+      if (!assembled) {
+        invalidateAudioStreamCache(videoId);
+        return res.status(502).json({ error: 'Audio HLS assembly failed.' });
+      }
+      const rangeHdr = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+      const totalLen = assembled.buffer.length;
+      const { start, end } = clampByteRange(rangeHdr, totalLen);
+      const slice = assembled.buffer.subarray(start, end + 1);
+      res.status(206);
+      res.setHeader('Content-Type', assembled.mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Range', `bytes ${start}-${start + slice.length - 1}/${totalLen}`);
+      res.setHeader('Content-Length', String(slice.length));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(slice);
+    } catch {
+      invalidateAudioStreamCache(videoId);
+      return res.status(502).json({ error: 'Audio stream error.' });
+    }
+  }
+
   const rangeHdr = typeof req.headers.range === 'string' ? req.headers.range : undefined;
   const { start, end } = clampByteRange(rangeHdr, stream.contentLength);
 
   try {
-    const upstream = await fetch(stream.url, {
+    const upstream = await safeFetchWithValidatedRedirects(stream.url, {
       headers: { Range: `bytes=${start}-${end}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(7000)
+      signal: AbortSignal.timeout(8000)
     });
 
     if (upstream.status === 429 || upstream.status === 403) {
