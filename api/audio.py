@@ -54,6 +54,15 @@ _UNWANTED_VARIANT_TOKENS = (
     "cover",
     "remix",
     "live",
+    "bootleg",
+    "dj set",
+    "type beat",
+    "bass boosted",
+    "acoustic",
+    "lofi",
+    "lo-fi",
+    "tribute",
+    "parody",
 )
 
 PIPED_MIRRORS = (
@@ -148,31 +157,38 @@ def score_fallback_candidate(
     cand_tokens = set(_tokenize_words(cand_text_lower))
 
     title_matches = sum(1 for tok in target_title_tokens if tok in cand_tokens)
-    if target_title_tokens and title_matches == 0:
+    if target_title_tokens and (
+        title_matches == 0 or (title_matches / len(target_title_tokens)) < 0.6
+    ):
         return -10000
+
+    artist_matches = 0
+    if target_artist_tokens:
+        artist_matches = sum(1 for tok in target_artist_tokens if tok in cand_tokens)
+        if artist_matches == 0:
+            return -10000
 
     score = 0
     if target_title_tokens:
         score += round((title_matches / len(target_title_tokens)) * 120)
     if target_artist_tokens:
-        artist_matches = sum(1 for tok in target_artist_tokens if tok in cand_tokens)
         score += round((artist_matches / len(target_artist_tokens)) * 70)
 
     target_lower = target_title.lower()
     for bad in _UNWANTED_VARIANT_TOKENS:
         if bad in cand_text_lower and bad not in target_lower:
-            score -= 45 if bad in ("remix", "cover", "live") else 140
+            return -10000
 
     if target_duration_sec > 0:
         diff = abs(candidate_duration_sec - target_duration_sec)
-        if diff <= 8:
+        if diff > 25:
+            return -10000
+        if diff <= 6:
             score += 60
-        elif diff <= 20:
+        elif diff <= 14:
             score += 35
-        elif diff <= 45:
-            score += 10
         else:
-            score -= min(120, round(diff / 2))
+            score += 10
 
     if is_progressive:
         score += 25
@@ -276,7 +292,7 @@ def _resolve_via_soundcloud(hints: dict):
                 hints["duration_seconds"],
                 (picked.get("format") or {}).get("protocol") == "progressive",
             )
-            if score >= 30:
+            if score >= 120:
                 ranked.append((score, picked))
         ranked.sort(key=lambda x: x[0], reverse=True)
         for _, picked in ranked[:3]:
@@ -337,7 +353,7 @@ def _resolve_via_audius(hints: dict):
                 hints["duration_seconds"],
                 True,
             )
-            if score >= 70:
+            if score >= 130:
                 ranked.append((score, str(item["id"])))
         if not ranked:
             return None

@@ -9,10 +9,31 @@ export interface ResolvedAudioCandidate {
 export type CanPlayAudioFn = (mimeType: string) => boolean;
 
 const MIRROR_CACHE_TTL_MS = 10 * 60 * 1000;
-const NEGATIVE_CACHE_TTL_MS = 30 * 1000;
+const NEGATIVE_CACHE_TTL_MS = 45 * 1000;
+const MIRROR_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
+const MIRROR_REQUEST_TIMEOUT_MS = 1600;
 const mirrorAudioCache = new Map<string, { candidates: ResolvedAudioCandidate[]; expiresAt: number }>();
 const failedMirrorCache = new Map<string, number>();
+const mirrorCooldowns = new Map<string, number>();
 const inFlightMirrorLookups = new Map<string, Promise<ResolvedAudioCandidate[]>>();
+
+export function isMirrorHealthy(base: string, now = Date.now()): boolean {
+  const blockedUntil = mirrorCooldowns.get(base);
+  if (!blockedUntil) return true;
+  if (now >= blockedUntil) {
+    mirrorCooldowns.delete(base);
+    return true;
+  }
+  return false;
+}
+
+export function recordMirrorFailure(base: string, now = Date.now()): void {
+  mirrorCooldowns.set(base, now + MIRROR_FAILURE_COOLDOWN_MS);
+}
+
+export function recordMirrorSuccess(base: string): void {
+  mirrorCooldowns.delete(base);
+}
 
 export type ClientMediaFormat = 'audio' | 'mp4';
 
@@ -257,14 +278,22 @@ async function queryPipedMirror(
   try {
     const res = await fetch(`${base}/streams/${encodeURIComponent(videoId)}`, {
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(MIRROR_REQUEST_TIMEOUT_MS),
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      recordMirrorFailure(base);
+      return [];
+    }
     const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) return [];
+    if (!contentType.includes('application/json')) {
+      recordMirrorFailure(base);
+      return [];
+    }
     const data = await res.json();
+    recordMirrorSuccess(base);
     return extractAudioCandidatesFromPipedPayload(data, canPlay, targetFormat);
   } catch {
+    recordMirrorFailure(base);
     return [];
   }
 }
@@ -278,14 +307,22 @@ async function queryInvidiousMirror(
   try {
     const res = await fetch(`${base}/api/v1/videos/${encodeURIComponent(videoId)}`, {
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(MIRROR_REQUEST_TIMEOUT_MS),
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      recordMirrorFailure(base);
+      return [];
+    }
     const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) return [];
+    if (!contentType.includes('application/json')) {
+      recordMirrorFailure(base);
+      return [];
+    }
     const data = await res.json();
+    recordMirrorSuccess(base);
     return extractAudioCandidatesFromInvidiousPayload(data, canPlay, base, videoId, targetFormat);
   } catch {
+    recordMirrorFailure(base);
     return [];
   }
 }
@@ -293,6 +330,7 @@ async function queryInvidiousMirror(
 export function clearClientMirrorCache(): void {
   mirrorAudioCache.clear();
   failedMirrorCache.clear();
+  mirrorCooldowns.clear();
   inFlightMirrorLookups.clear();
 }
 
@@ -300,9 +338,11 @@ async function raceMirrorGroup(
   mirrors: string[],
   fetcher: (base: string) => Promise<ResolvedAudioCandidate[]>
 ): Promise<ResolvedAudioCandidate[]> {
+  const healthy = mirrors.filter((base) => isMirrorHealthy(base));
+  if (healthy.length === 0) return [];
   try {
     return await Promise.any(
-      mirrors.map(async (base) => {
+      healthy.map(async (base) => {
         const candidates = await fetcher(base);
         if (candidates.length === 0) {
           throw new Error('No candidates');

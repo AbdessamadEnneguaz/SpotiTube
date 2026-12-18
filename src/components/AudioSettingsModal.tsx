@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   SlidersHorizontal,
@@ -30,6 +30,11 @@ import {
   updateEqBand,
 } from '../utils/audioSettings';
 import { sharedAudioEngine } from '../utils/audioEngine';
+import {
+  computeSheetBackdropOpacity,
+  shouldDismissSheetOnDrag,
+  triggerHapticTap,
+} from '../utils/touchGestures';
 import { AudioVisualizer } from './AudioVisualizer';
 
 interface AudioSettingsModalProps {
@@ -66,9 +71,14 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
   onNotify,
 }) => {
   const [isTestingEq, setIsTestingEq] = useState(false);
+  const [dragY, setDragY] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragRef = useRef<{ pointerId: number; startY: number; startTime: number } | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
+    setDragY(0);
+    setIsDragging(false);
     void sharedAudioEngine.ensureInitializedAndResume();
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -172,56 +182,95 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
     };
   })();
 
+  const handleSheetPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    dragRef.current = { pointerId: e.pointerId, startY: e.clientY, startTime: performance.now() };
+    setIsDragging(true);
+  };
+
+  const handleSheetPointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    setDragY(Math.max(0, e.clientY - d.startY));
+  };
+
+  const handleSheetPointerEnd = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    const dy = Math.max(0, e.clientY - d.startY);
+    const dismiss = shouldDismissSheetOnDrag({ dy, elapsedMs: performance.now() - d.startTime });
+    setIsDragging(false);
+    setDragY(0);
+    if (dismiss) {
+      triggerHapticTap();
+      onClose();
+    }
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Audio Engine & 5-Band Equalizer"
       onClick={onClose}
-      className="fixed inset-0 z-[60] bg-black/65 dark:bg-black/78 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4"
+      style={{ opacity: computeSheetBackdropOpacity(dragY) }}
+      className="fixed inset-0 z-[60] bg-black/60 dark:bg-black/76 flex items-end sm:items-center justify-center sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="frame-3d w-full sm:max-w-xl rounded-t-3xl sm:rounded-2xl max-h-[92dvh] flex flex-col overflow-hidden bg-white/95 dark:bg-[#0D0A0B] border border-zinc-900/12 dark:border-white/12 shadow-[0_28px_70px_rgba(0,0,0,0.45)] dark:shadow-[0_28px_70px_rgba(0,0,0,0.95)]"
+        style={{ transform: dragY > 0 ? `translate3d(0, ${dragY}px, 0)` : undefined }}
+        className={`frame-3d w-full sm:max-w-xl rounded-t-3xl sm:rounded-2xl max-h-[92dvh] flex flex-col overflow-hidden bg-white dark:bg-[#0D0A0B] border border-zinc-900/12 dark:border-white/12 shadow-[0_24px_60px_rgba(0,0,0,0.42)] dark:shadow-[0_28px_70px_rgba(0,0,0,0.95)] ${
+          isDragging ? '' : 'transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]'
+        }`}
       >
-        {/* Mobile grab handle */}
-        <div className="sm:hidden w-10 h-1.5 rounded-full bg-zinc-900/20 dark:bg-white/20 mx-auto mt-2.5 shrink-0" />
+        {/* Mobile grab handle + swipe-down header */}
+        <div
+          onPointerDown={handleSheetPointerDown}
+          onPointerMove={handleSheetPointerMove}
+          onPointerUp={handleSheetPointerEnd}
+          onPointerCancel={handleSheetPointerEnd}
+          className="touch-none cursor-grab active:cursor-grabbing shrink-0"
+        >
+          <div className="sm:hidden w-12 h-1.5 rounded-full bg-zinc-900/20 dark:bg-white/25 mx-auto mt-2.5" />
 
-        {/* Header */}
-        <div className="px-4 py-3 sm:px-5 sm:py-3.5 border-b border-zinc-900/10 dark:border-white/[0.08] flex items-center justify-between gap-2.5 shrink-0">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/35 flex items-center justify-center text-[#EF4444] shrink-0">
-              <SlidersHorizontal className="w-4 h-4 sm:w-5 sm:h-5" />
+          {/* Header */}
+          <div className="px-4 py-3 sm:px-5 sm:py-3.5 border-b border-zinc-900/10 dark:border-white/[0.08] flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-zinc-900/8 dark:bg-[#EF4444]/15 border border-zinc-900/12 dark:border-[#EF4444]/35 flex items-center justify-center text-zinc-900 dark:text-[#EF4444] shrink-0">
+                <SlidersHorizontal className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-[15px] sm:text-lg font-extrabold text-zinc-950 dark:text-white truncate">
+                  Audio Engine &amp; Equalizer
+                </h2>
+                <p className="text-[11px] sm:text-xs text-zinc-600 dark:text-[#A39E9F] truncate">
+                  Master sound output, loudness normalizer &amp; 5-band shaping
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h2 className="font-display text-[15px] sm:text-lg font-extrabold text-zinc-950 dark:text-white truncate">
-                Audio Engine &amp; Equalizer
-              </h2>
-              <p className="text-[11px] sm:text-xs text-zinc-600 dark:text-[#A39E9F] truncate">
-                Master sound output, loudness normalizer &amp; 5-band shaping
-              </p>
-            </div>
-          </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleResetAll}
-              title="Reset audio settings to defaults"
-              aria-label="Reset audio settings"
-              className="min-w-[40px] min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-zinc-900/[0.06] hover:bg-zinc-900/[0.12] dark:bg-white/[0.05] dark:hover:bg-white/[0.1] active:scale-95 text-zinc-700 hover:text-zinc-950 dark:text-[#D0CBCC] dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1 transition-all cursor-pointer whitespace-nowrap"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Reset</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close audio settings"
-              className="w-10 h-10 rounded-xl bg-zinc-900/[0.06] hover:bg-zinc-900/[0.12] dark:bg-white/[0.05] dark:hover:bg-white/[0.12] active:scale-95 text-zinc-600 hover:text-zinc-950 dark:text-[#A39E9F] dark:hover:text-white flex items-center justify-center transition-all cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleResetAll}
+                title="Reset audio settings to defaults"
+                aria-label="Reset audio settings"
+                className="min-w-[40px] min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-zinc-900/[0.06] hover:bg-zinc-900/[0.12] dark:bg-white/[0.05] dark:hover:bg-white/[0.1] active:scale-95 text-zinc-700 hover:text-zinc-950 dark:text-[#D0CBCC] dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1 transition-all cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Reset</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close audio settings"
+                className="w-10 h-10 rounded-xl bg-zinc-900/[0.06] hover:bg-zinc-900/[0.12] dark:bg-white/[0.05] dark:hover:bg-white/[0.12] active:scale-95 text-zinc-600 hover:text-zinc-950 dark:text-[#A39E9F] dark:hover:text-white flex items-center justify-center transition-all cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
         </div>
 

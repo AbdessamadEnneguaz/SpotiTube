@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Film,
@@ -10,6 +10,11 @@ import {
 import { Track } from '../types/music';
 import { isAndroidDeviceDownloadAvailable } from '../utils/deviceDownload';
 import { formatStorageBytes } from '../utils/offlineDb';
+import {
+  computeSheetBackdropOpacity,
+  shouldDismissSheetOnDrag,
+  triggerHapticTap,
+} from '../utils/touchGestures';
 import { CoverImage } from './CoverImage';
 
 export type DownloadChoiceMode = 'mp3' | 'mp4' | null;
@@ -45,8 +50,14 @@ export const DownloadChoiceModal: React.FC<DownloadChoiceModalProps> = ({
   onDownloadMp4,
   onRemoveFromApp,
 }) => {
+  const [dragY, setDragY] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragRef = useRef<{ pointerId: number; startY: number; startTime: number } | null>(null);
+
   useEffect(() => {
     if (!isOpen) return;
+    setDragY(0);
+    setIsDragging(false);
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -60,22 +71,62 @@ export const DownloadChoiceModal: React.FC<DownloadChoiceModalProps> = ({
   const isBusy = activeMode !== null;
   const pct = typeof progress === 'number' ? Math.max(0, Math.min(100, progress)) : null;
 
+  const handleSheetPointerDown = (e: React.PointerEvent) => {
+    if (isBusy) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    dragRef.current = { pointerId: e.pointerId, startY: e.clientY, startTime: performance.now() };
+    setIsDragging(true);
+  };
+
+  const handleSheetPointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    const dy = Math.max(0, e.clientY - d.startY);
+    setDragY(dy);
+  };
+
+  const handleSheetPointerEnd = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    const dy = Math.max(0, e.clientY - d.startY);
+    const dismiss = shouldDismissSheetOnDrag({ dy, elapsedMs: performance.now() - d.startTime });
+    setIsDragging(false);
+    setDragY(0);
+    if (dismiss) {
+      triggerHapticTap();
+      onClose();
+    }
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`Télécharger ${track.title}`}
       onClick={onClose}
-      className="fixed inset-0 z-[65] bg-black/65 dark:bg-black/78 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4"
+      style={{ opacity: computeSheetBackdropOpacity(dragY) }}
+      className="fixed inset-0 z-[65] bg-black/60 dark:bg-black/76 flex items-end sm:items-center justify-center sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white/95 dark:bg-[#0D0A0B] border border-zinc-900/12 dark:border-white/12 shadow-[0_28px_70px_rgba(0,0,0,0.45)] dark:shadow-[0_28px_70px_rgba(0,0,0,0.95)] overflow-hidden"
+        style={{ transform: dragY > 0 ? `translate3d(0, ${dragY}px, 0)` : undefined }}
+        className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#0D0A0B] border border-zinc-900/12 dark:border-white/12 shadow-[0_24px_60px_rgba(0,0,0,0.42)] dark:shadow-[0_28px_70px_rgba(0,0,0,0.95)] overflow-hidden ${
+          isDragging ? '' : 'transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]'
+        }`}
       >
-        <div className="sm:hidden w-10 h-1.5 rounded-full bg-zinc-900/20 dark:bg-white/20 mx-auto mt-2.5" />
+        <div
+          onPointerDown={handleSheetPointerDown}
+          onPointerMove={handleSheetPointerMove}
+          onPointerUp={handleSheetPointerEnd}
+          onPointerCancel={handleSheetPointerEnd}
+          className="touch-none cursor-grab active:cursor-grabbing"
+        >
+          <div className="sm:hidden w-12 h-1.5 rounded-full bg-zinc-900/20 dark:bg-white/25 mx-auto mt-2.5" />
 
-        {/* Header with track card */}
-        <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-zinc-900/10 dark:border-white/[0.08] flex items-center justify-between gap-3">
+          {/* Header with track card */}
+          <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-zinc-900/10 dark:border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <CoverImage
               src={track.thumbnail}
@@ -106,6 +157,7 @@ export const DownloadChoiceModal: React.FC<DownloadChoiceModalProps> = ({
           >
             <X className="w-5 h-5" />
           </button>
+          </div>
         </div>
 
         {/* Two Format Choices Body */}

@@ -35,8 +35,38 @@ test('scoreFallbackCandidate rejects mismatched or altered tracks and prefers ma
 
   const slowedScore = scoreFallbackCandidate({
     candidateTitle: 'Blinding Lights (Slowed + Reverb)',
-    candidateArtist: 'Random Uploader',
-    candidateDurationSec: 250,
+    candidateArtist: 'The Weeknd',
+    candidateDurationSec: 205,
+    targetTitle: 'Blinding Lights',
+    targetArtist: 'The Weeknd',
+    targetDurationSec: 200,
+    isProgressive: true,
+  });
+
+  const wrongArtistScore = scoreFallbackCandidate({
+    candidateTitle: 'Blinding Lights',
+    candidateArtist: 'Random DJ Cover',
+    candidateDurationSec: 200,
+    targetTitle: 'Blinding Lights',
+    targetArtist: 'The Weeknd',
+    targetDurationSec: 200,
+    isProgressive: true,
+  });
+
+  const wrongDurationScore = scoreFallbackCandidate({
+    candidateTitle: 'Blinding Lights',
+    candidateArtist: 'The Weeknd',
+    candidateDurationSec: 280,
+    targetTitle: 'Blinding Lights',
+    targetArtist: 'The Weeknd',
+    targetDurationSec: 200,
+    isProgressive: true,
+  });
+
+  const typeBeatScore = scoreFallbackCandidate({
+    candidateTitle: 'Blinding Lights Type Beat',
+    candidateArtist: 'The Weeknd',
+    candidateDurationSec: 200,
     targetTitle: 'Blinding Lights',
     targetArtist: 'The Weeknd',
     targetDurationSec: 200,
@@ -53,8 +83,11 @@ test('scoreFallbackCandidate rejects mismatched or altered tracks and prefers ma
     isProgressive: true,
   });
 
-  assert.ok(originalScore > 180);
-  assert.ok(originalScore > slowedScore);
+  assert.ok(originalScore > 220);
+  assert.equal(slowedScore, -10_000);
+  assert.equal(wrongArtistScore, -10_000);
+  assert.equal(wrongDurationScore, -10_000);
+  assert.equal(typeBeatScore, -10_000);
   assert.equal(wrongTrackScore, -10_000);
 });
 

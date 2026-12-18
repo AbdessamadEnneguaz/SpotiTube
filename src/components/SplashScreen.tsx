@@ -14,9 +14,9 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-    // Total duration ~1.6s (fade begins at 1.3s, completes at 1.6s)
-    const fadeMs = prefersReduced ? 180 : 1300;
-    const doneMs = prefersReduced ? 360 : 1600;
+    // Fast boot reveal (~360ms fade, ~540ms done) for snappy perceived launch
+    const fadeMs = prefersReduced ? 80 : 360;
+    const doneMs = prefersReduced ? 160 : 540;
 
     const fadeTimer = window.setTimeout(() => setIsFadingOut(true), fadeMs);
     const doneTimer = window.setTimeout(() => onComplete(), doneMs);
@@ -31,14 +31,15 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
     <div
       role="status"
       aria-label="Loading Kiddwave"
-      className={`fixed inset-0 z-[9999] flex items-center justify-center bg-[#09090b] select-none pointer-events-auto transition-all duration-300 ease-out ${
-        isFadingOut ? 'opacity-0 scale-[1.03] pointer-events-none' : 'opacity-100 scale-100'
+      onClick={onComplete}
+      className={`fixed inset-0 z-[9999] flex items-center justify-center bg-[#F4F5F7] dark:bg-[#09090b] select-none pointer-events-auto cursor-pointer transition-all duration-200 ease-out ${
+        isFadingOut ? 'opacity-0 scale-[1.015] pointer-events-none' : 'opacity-100 scale-100'
       }`}
     >
-      {/* Ambient Crimson Glow */}
+      {/* Lightweight Ambient Glow (no GPU-heavy blur filter) */}
       <div
         aria-hidden="true"
-        className="w-80 h-80 rounded-full bg-[#EF4444]/16 blur-[84px] absolute splash-glow-in pointer-events-none"
+        className="w-80 h-80 rounded-full absolute splash-glow-in pointer-events-none bg-[radial-gradient(circle,rgba(15,23,42,0.08)_0%,transparent_70%)] dark:bg-[radial-gradient(circle,rgba(239,68,68,0.22)_0%,transparent_70%)]"
       />
 
       <div className="relative z-10 flex flex-col items-center justify-center gap-4 px-6">
@@ -161,7 +162,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
         {/* Step 3 (0.6s - 1.25s): Staggered Letter-by-Letter "Kiddwave" Reveal + Red Dot Pop on "i" */}
         <div
           aria-label="Kiddwave"
-          className="font-display font-extrabold text-4xl sm:text-5xl tracking-tight text-[#F4F4F5] inline-flex items-baseline leading-none"
+          className="font-display font-extrabold text-4xl sm:text-5xl tracking-tight text-zinc-950 dark:text-[#F4F4F5] inline-flex items-baseline leading-none"
         >
           {WORDMARK_LETTERS.map((char, idx) => {
             const delayMs = 600 + idx * 45;

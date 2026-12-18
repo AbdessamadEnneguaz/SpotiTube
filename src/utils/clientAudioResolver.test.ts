@@ -7,7 +7,11 @@ import {
   extractAudioCandidatesFromInvidiousPayload,
   rankAudioCandidates,
   selectBestAudioCandidate,
-  isSafeHttpsStreamUrl
+  isSafeHttpsStreamUrl,
+  isMirrorHealthy,
+  recordMirrorFailure,
+  recordMirrorSuccess,
+  clearClientMirrorCache
 } from './clientAudioResolver';
 
 test('isSafeHttpsStreamUrl rejects unsafe protocols and allows https', () => {
@@ -116,3 +120,23 @@ test('extractAudioCandidatesFromPipedPayload and rankAudioCandidates prioritize 
   );
   assert.equal(ranked[0].mimeType, 'video/mp4');
 });
+
+test('mirror circuit breaker skips failed mirrors until cooldown expires or clears', () => {
+  clearClientMirrorCache();
+  const base = 'https://dead-mirror.example.com';
+  const t0 = 1_000_000;
+  assert.equal(isMirrorHealthy(base, t0), true);
+
+  recordMirrorFailure(base, t0);
+  assert.equal(isMirrorHealthy(base, t0 + 60_000), false);
+  assert.equal(isMirrorHealthy(base, t0 + 5 * 60_000 + 1), true);
+
+  recordMirrorFailure(base, t0);
+  recordMirrorSuccess(base);
+  assert.equal(isMirrorHealthy(base, t0 + 1_000), true);
+
+  recordMirrorFailure(base, t0);
+  clearClientMirrorCache();
+  assert.equal(isMirrorHealthy(base, t0 + 1_000), true);
+});
+

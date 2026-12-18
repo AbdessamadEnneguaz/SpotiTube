@@ -252,7 +252,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
           </button>
 
           {showMenu && (
-            <div className="absolute right-0 top-full mt-1 w-56 bg-white/95 dark:bg-[#171213]/95 backdrop-blur-xl border border-zinc-900/12 dark:border-white/14 rounded-xl shadow-2xl py-1.5 z-50 text-xs">
+            <div className="absolute right-0 top-full mt-1 w-56 bg-white dark:bg-[#171213] border border-zinc-900/12 dark:border-white/14 rounded-xl shadow-2xl py-1.5 z-50 text-xs">
               {onInspectTrack && (
                 <button
                   type="button"
@@ -260,7 +260,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
                     onInspectTrack(track);
                     setShowMenu(false);
                   }}
-                  className="w-full text-left px-3.5 py-2 text-[#DC2626] dark:text-[#FF443A] hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.06] flex items-center gap-2 cursor-pointer font-medium"
+                  className="w-full text-left px-3.5 py-2 text-zinc-950 dark:text-[#FF443A] hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.06] flex items-center gap-2 cursor-pointer font-semibold"
                 >
                   <UserRound className="w-3.5 h-3.5" />
                   <span>About Artist &amp; Track</span>

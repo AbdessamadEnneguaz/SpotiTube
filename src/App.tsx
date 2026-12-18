@@ -1504,7 +1504,7 @@ export default function App() {
         return;
       }
       if (
-        Math.abs(curr - lastTimeRef.current) >= 0.08 ||
+        Math.abs(curr - lastTimeRef.current) >= 0.25 ||
         Math.abs(curr - lastTimeRef.current) > 1.0
       ) {
         lastTimeRef.current = curr;
@@ -1630,7 +1630,7 @@ export default function App() {
           setIsMobileLibraryOpen(true);
         }
       }}
-      className="relative flex flex-col h-[100dvh] w-full overflow-hidden bg-[#F5F0F1] dark:bg-[#050506] text-[#161012] dark:text-[#F4F1F1] font-sans antialiased transition-colors duration-300"
+      className="relative flex flex-col h-[100dvh] w-full overflow-hidden bg-[#F4F5F7] dark:bg-[#050506] text-[#111318] dark:text-[#F4F1F1] font-sans antialiased transition-colors duration-300"
     >
       {/* Full-Site Atmospheric Studio Headphones Backdrop */}
       <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
@@ -1640,13 +1640,15 @@ export default function App() {
             alt=""
             referrerPolicy="no-referrer"
             loading="eager"
+            decoding="async"
+            fetchPriority="low"
             onError={() => setStudioBgFailed(true)}
-            className="w-full h-full object-cover object-[70%_18%] scale-[1.03] opacity-85 dark:opacity-82 transition-opacity duration-500 select-none"
+            className="w-full h-full object-cover object-[70%_18%] scale-[1.02] opacity-22 dark:opacity-75 transition-opacity duration-500 select-none"
           />
         )}
-        <div className="absolute inset-0 bg-gradient-to-br from-[#FAF6F7]/72 via-[#F5EAEC]/58 to-[#EDD5DA]/48 dark:from-[#070506]/62 dark:via-[#090607]/44 dark:to-[#24080C]/36 transition-colors duration-300" />
+        <div className="absolute inset-0 bg-gradient-to-br from-[#F8F9FB]/88 via-[#F2F4F7]/84 to-[#E9ECF1]/82 dark:from-[#070506]/66 dark:via-[#090607]/50 dark:to-[#1E080C]/40 transition-colors duration-300" />
         <div
-          className="absolute inset-0 transition-opacity duration-700"
+          className="hidden dark:block absolute inset-0 transition-opacity duration-700"
           style={{
             backgroundImage: `radial-gradient(ellipse 85% 55% at 70% 18%, rgba(${albumPalette.rgbTuple}, ${currentTrack ? '0.26' : '0.14'}) 0%, transparent 72%)`,
           }}
@@ -1713,12 +1715,16 @@ export default function App() {
           onOpenCreatePlaylist={() => setIsCreatePlaylistOpen(true)}
         />
 
-        {/* Central Content Viewport with Frosted Studio Glass */}
+        {/* Central Content Viewport with Lightweight Studio Surface */}
         <div
-          className="flex-1 min-w-0 min-h-0 flex flex-col bg-white/46 dark:bg-[#09090b]/42 backdrop-blur-md md:border md:border-zinc-900/10 dark:md:border-white/[0.09] md:rounded-2xl overflow-hidden relative transition-colors duration-500 shadow-[0_18px_48px_-20px_rgba(0,0,0,0.35)]"
-          style={{
-            backgroundImage: `radial-gradient(ellipse 92% 46% at 50% 0%, rgba(${albumPalette.rgbTuple}, ${currentTrack ? '0.26' : '0.14'}) 0%, transparent 74%)`,
-          }}
+          className="flex-1 min-w-0 min-h-0 flex flex-col bg-white/82 dark:bg-[#09090b]/68 md:backdrop-blur-sm md:border md:border-zinc-900/10 dark:md:border-white/[0.09] md:rounded-2xl overflow-hidden relative transition-colors duration-300 shadow-[0_12px_34px_-20px_rgba(15,23,42,0.18)] dark:shadow-[0_18px_48px_-20px_rgba(0,0,0,0.45)]"
+          style={
+            themeMode === 'dark'
+              ? {
+                  backgroundImage: `radial-gradient(ellipse 92% 46% at 50% 0%, rgba(${albumPalette.rgbTuple}, ${currentTrack ? '0.24' : '0.12'}) 0%, transparent 74%)`,
+                }
+              : undefined
+          }
         >
           {showApkUpdateBanner && apkUpdateManifest && androidApkEnv.installedVersion && (
             <ApkUpdateBanner
@@ -1744,7 +1750,7 @@ export default function App() {
                   likedCount={likedTrackIds.size}
                   currentTrack={currentTrack}
                   isPlaying={isPlaying}
-                  currentTime={currentTime}
+                  currentTime={Math.floor(currentTime)}
                   duration={duration}
                   cachedYoutubeIds={cachedYoutubeIds}
                   offlineSavedIds={offlineSavedIds}

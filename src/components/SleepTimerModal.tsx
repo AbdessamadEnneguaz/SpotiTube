@@ -27,24 +27,30 @@ export const SleepTimerModal: React.FC<SleepTimerModalProps> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 select-none">
-      <div className="bg-[#110E0F] border border-white/14 w-full max-w-sm rounded-2xl p-5 shadow-2xl relative text-[#F4F1F1]">
+    <div
+      className="fixed inset-0 z-50 bg-black/55 dark:bg-black/82 flex items-center justify-center p-4 select-none"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white dark:bg-[#110E0F] border border-zinc-900/12 dark:border-white/14 w-full max-w-sm rounded-2xl p-5 shadow-2xl relative text-zinc-900 dark:text-[#F4F1F1]"
+        onClick={(e) => e.stopPropagation()}
+      >
         <button
           type="button"
           onClick={onClose}
           aria-label="Close Sleep Timer"
-          className="absolute top-4 right-4 text-[#A39E9F] hover:text-white p-1.5 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
+          className="absolute top-4 right-4 text-zinc-500 hover:text-zinc-950 dark:text-[#A39E9F] dark:hover:text-white p-1.5 rounded-lg hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
 
         <div className="flex items-center gap-3 mb-4">
-          <div className="w-9 h-9 rounded-xl bg-[#EF2323]/15 text-[#FF443A] flex items-center justify-center">
+          <div className="w-9 h-9 rounded-xl bg-zinc-900/[0.07] text-zinc-900 dark:bg-[#EF2323]/15 dark:text-[#FF443A] flex items-center justify-center">
             <Moon className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="font-display text-base font-bold text-white">Sleep Timer</h2>
-            <p className="text-xs text-[#A39E9F]">Pause playback automatically</p>
+            <h2 className="font-display text-base font-bold text-zinc-950 dark:text-white">Sleep Timer</h2>
+            <p className="text-xs text-zinc-500 dark:text-[#A39E9F]">Pause playback automatically</p>
           </div>
         </div>
 
@@ -59,10 +65,10 @@ export const SleepTimerModal: React.FC<SleepTimerModalProps> = ({
                   onSetTimer(opt.minutes);
                   onClose();
                 }}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${
                   isSelected
-                    ? 'bg-[#EF2323] text-white font-bold shadow-[0_4px_12px_rgba(239,35,35,0.3)]'
-                    : 'text-[#D0CBCC] hover:bg-white/[0.06]'
+                    ? 'bg-zinc-950 text-white dark:bg-[#EF2323] font-bold shadow-md'
+                    : 'text-zinc-700 hover:bg-zinc-900/[0.06] dark:text-[#D0CBCC] dark:hover:bg-white/[0.06]'
                 }`}
               >
                 <span>{opt.label}</span>

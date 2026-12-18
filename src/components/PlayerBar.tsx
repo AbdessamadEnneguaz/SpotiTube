@@ -17,10 +17,19 @@ import {
   SlidersHorizontal,
   ArrowDownCircle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { Track, RepeatMode } from '../types/music';
 import { formatDuration } from '../utils/formatters';
 import { computeSeekProgress } from '../utils/backgroundAudio';
+import {
+  GestureAxis,
+  applyRubberBand,
+  resolveGestureAxis,
+  resolvePlayerSwipeAction,
+  triggerHapticTap,
+} from '../utils/touchGestures';
 import { CoverImage } from './CoverImage';
 
 interface PlayerBarProps {
@@ -57,7 +66,7 @@ interface PlayerBarProps {
   onOpenExpandedCover?: () => void;
 }
 
-export const PlayerBar: React.FC<PlayerBarProps> = ({
+export const PlayerBar: React.FC<PlayerBarProps> = React.memo(({
   currentTrack,
   isPlaying,
   currentTime,
@@ -94,6 +103,19 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   const [seekValue, setSeekValue] = useState(0);
   const seekValueRef = useRef(0);
   const isSeekingRef = useRef(false);
+
+  // Real-time finger-following gesture state (horizontal skip + upward expand)
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number } | null>(null);
+  const gestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startTime: number;
+    lockedAxis: GestureAxis;
+    dx: number;
+    dy: number;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
 
   const displayTime = isSeeking ? seekValue : currentTime;
   const { percent: progressPercent } = computeSeekProgress(displayTime, duration);
@@ -135,25 +157,116 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
     }
   };
 
+  const handlePlayerPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (!currentTrack) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input[type="range"]')) return;
+    gestureRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: performance.now(),
+      lockedAxis: 'none',
+      dx: 0,
+      dy: 0,
+    };
+  };
+
+  const handlePlayerPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const g = gestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    if (g.lockedAxis === 'none') {
+      const axis = resolveGestureAxis({ dx, dy, thresholdPx: 8 });
+      if (axis === 'none') return;
+      g.lockedAxis = axis;
+    }
+    g.dx = dx;
+    g.dy = dy;
+    if (g.lockedAxis === 'x') {
+      setDragOffset({ x: applyRubberBand(dx, 92, 0.3), y: 0 });
+    } else if (dy < 0) {
+      setDragOffset({ x: 0, y: applyRubberBand(dy, 72, 0.25) });
+    }
+  };
+
+  const handlePlayerPointerEnd = (e: React.PointerEvent<HTMLElement>) => {
+    const g = gestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    gestureRef.current = null;
+    setDragOffset(null);
+
+    if (g.lockedAxis === 'none') return;
+    const action = resolvePlayerSwipeAction({
+      dx: g.dx,
+      dy: g.dy,
+      elapsedMs: performance.now() - g.startTime,
+      lockedAxis: g.lockedAxis,
+    });
+
+    if (action !== 'none') {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 220);
+      triggerHapticTap();
+      if (action === 'next') onNext();
+      else if (action === 'previous') onPrevious();
+      else if (action === 'expand') onOpenExpandedCover?.();
+    }
+  };
+
   if (!currentTrack) {
     return null;
   }
 
+  const swipeDirHint =
+    dragOffset && dragOffset.x <= -28
+      ? 'next'
+      : dragOffset && dragOffset.x >= 28
+        ? 'prev'
+        : null;
+
   return (
     <footer
       data-testid="player-bar"
-      className="animate-player-bar-enter frame-3d-console backdrop-blur-md rounded-2xl mx-2 sm:mx-3 mb-1.5 md:mb-2.5 text-zinc-600 dark:text-[#A39E9F] select-none z-40 relative shrink-0 overflow-hidden transition-colors duration-300"
-      style={
-        accentRgb
-          ? { borderColor: `rgba(${accentRgb}, 0.42)` }
-          : undefined
-      }
+      onPointerDown={handlePlayerPointerDown}
+      onPointerMove={handlePlayerPointerMove}
+      onPointerUp={handlePlayerPointerEnd}
+      onPointerCancel={handlePlayerPointerEnd}
+      onClickCapture={(e) => {
+        if (suppressClickRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      className={`animate-player-bar-enter frame-3d-console rounded-2xl mx-2 sm:mx-3 mb-1.5 md:mb-2.5 text-zinc-600 dark:text-[#A39E9F] select-none z-40 relative shrink-0 overflow-hidden touch-pan-y ${
+        dragOffset === null ? 'transition-[transform,border-color,background-color] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]' : ''
+      }`}
+      style={{
+        ...(accentRgb ? { borderColor: `rgba(${accentRgb}, 0.28)` } : undefined),
+        transform: dragOffset
+          ? `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`
+          : undefined,
+      }}
     >
+      {swipeDirHint && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-0 z-20 flex items-center px-3 text-zinc-900 dark:text-white ${
+            swipeDirHint === 'next' ? 'right-0 bg-gradient-to-l from-zinc-900/12 dark:from-white/15 to-transparent' : 'left-0 bg-gradient-to-r from-zinc-900/12 dark:from-white/15 to-transparent'
+          }`}
+        >
+          {swipeDirHint === 'next' ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
+        </div>
+      )}
       {/* MOBILE MINI-PLAYER (< sm): Floating sleek console card with top-edge scrubber */}
       <div className="sm:hidden">
-        <div className="relative w-full h-1.5 bg-zinc-900/12 dark:bg-white/15 group cursor-pointer">
+        <div className="relative mx-3 mt-2 h-1 rounded-full bg-zinc-900/12 dark:bg-white/15 group cursor-pointer">
           <div
-            className={`h-full bg-gradient-to-r from-[#DC2626] to-[#FF443A] ${
+            className={`h-full rounded-full bg-zinc-900 dark:bg-gradient-to-r dark:from-[#DC2626] dark:to-[#FF443A] ${
               isSeeking ? 'transition-none' : 'transition-[width] duration-150'
             }`}
             style={{ width: `${progressPercent}%` }}
@@ -164,11 +277,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               aria-hidden="true"
               className={`pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full transition-transform ${
                 isSeeking
-                  ? 'w-4 h-4 bg-white border-2 border-[#EF4444] shadow-[0_0_14px_rgba(239,68,68,0.95)] scale-110'
-                  : 'w-3 h-3 bg-white border-2 border-[#EF4444] shadow-[0_0_10px_rgba(239,68,68,0.75)]'
+                  ? 'w-3.5 h-3.5 bg-white border-2 border-zinc-900 dark:border-[#EF4444] shadow-md scale-110'
+                  : 'w-2.5 h-2.5 bg-white border-2 border-zinc-900 dark:border-[#EF4444] shadow-sm'
               }`}
               style={{
-                left: `calc(${progressPercent}% - ${(progressPercent / 100) * (isSeeking ? 16 : 12)}px)`,
+                left: `calc(${progressPercent}% - ${(progressPercent / 100) * (isSeeking ? 14 : 10)}px)`,
               }}
             />
           )}
@@ -204,7 +317,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               <div
                 className={`relative w-10 h-10 rounded-xl overflow-hidden shrink-0 transition-shadow ${
                   isPlaying
-                    ? 'ring-2 ring-[#EF4444]/70 shadow-[0_4px_14px_rgba(239,68,68,0.4)]'
+                    ? 'ring-2 ring-zinc-900/35 dark:ring-[#EF4444]/70 shadow-sm dark:shadow-[0_4px_14px_rgba(239,68,68,0.4)]'
                     : 'border border-zinc-900/10 dark:border-white/15'
                 }`}
               >
@@ -221,7 +334,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                   {currentTrack.title}
                 </div>
                 <div className="text-zinc-600 dark:text-[#A39E9F] text-[11px] truncate flex items-center gap-1.5">
-                  <span className="truncate font-medium text-[#DC2626] dark:text-[#FF6B63]">
+                  <span className="truncate font-medium text-zinc-600 dark:text-[#FF6B63]">
                     {currentTrack.artist}
                   </span>
                   {duration > 0 && (
@@ -283,7 +396,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               onClick={onPlayPause}
               aria-label={isPlaying ? 'Pause' : 'Play'}
               disabled={!currentTrack}
-              className="w-10 h-10 rounded-full bg-gradient-to-br from-[#FF4B42] to-[#B91C1C] text-white flex items-center justify-center active:scale-95 transition-all disabled:opacity-35 cursor-pointer shadow-[0_6px_18px_rgba(239,68,68,0.45)]"
+              className="w-10 h-10 rounded-full bg-zinc-900 dark:bg-gradient-to-br dark:from-[#FF4B42] dark:to-[#B91C1C] text-white flex items-center justify-center active:scale-90 transition-all disabled:opacity-35 cursor-pointer shadow-md dark:shadow-[0_6px_18px_rgba(239,68,68,0.45)]"
             >
               {isPlaying ? (
                 <Pause className="w-4 h-4 fill-current" />
@@ -306,8 +419,8 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             aria-label={`Expand ${currentTrack.title}`}
             className={`relative group shrink-0 cursor-pointer rounded-xl overflow-hidden transition-all ${
               isPlaying
-                ? 'ring-2 ring-[#EF4444]/65 shadow-[0_6px_22px_rgba(239,68,68,0.38)]'
-                : 'border border-zinc-900/12 dark:border-white/14 shadow-[0_6px_16px_rgba(0,0,0,0.35)]'
+                ? 'ring-2 ring-zinc-900/35 dark:ring-[#EF4444]/65 shadow-sm dark:shadow-[0_6px_22px_rgba(239,68,68,0.38)]'
+                : 'border border-zinc-900/12 dark:border-white/14 shadow-sm dark:shadow-[0_6px_16px_rgba(0,0,0,0.35)]'
             }`}
           >
             <CoverImage
@@ -327,14 +440,14 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             >
               {isPlaying && (
                 <span aria-hidden="true" className="inline-flex items-end gap-[2px] h-3 shrink-0">
-                  <span className="w-[2.5px] h-3 bg-[#EF4444] rounded-full eq-bar" />
-                  <span className="w-[2.5px] h-3 bg-[#FF5A52] rounded-full eq-bar eq-bar-delay-1" />
-                  <span className="w-[2.5px] h-3 bg-[#EF4444] rounded-full eq-bar eq-bar-delay-2" />
+                  <span className="w-[2.5px] h-3 bg-zinc-900 dark:bg-[#EF4444] rounded-full eq-bar" />
+                  <span className="w-[2.5px] h-3 bg-zinc-600 dark:bg-[#FF5A52] rounded-full eq-bar eq-bar-delay-1" />
+                  <span className="w-[2.5px] h-3 bg-zinc-900 dark:bg-[#EF4444] rounded-full eq-bar eq-bar-delay-2" />
                 </span>
               )}
               <span className="truncate">{currentTrack.title}</span>
             </button>
-            <div className="text-xs font-semibold text-[#DC2626] dark:text-[#FF6B63] truncate mt-0.5">
+            <div className="text-xs font-semibold text-zinc-600 dark:text-[#FF6B63] truncate mt-0.5">
               {currentTrack.artist}
             </div>
           </div>
@@ -418,9 +531,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               onClick={onPlayPause}
               aria-label={isPlaying ? 'Pause' : 'Play'}
               disabled={!currentTrack}
-              className={`w-10 h-10 rounded-full flex items-center justify-center transition-all hover:scale-105 active:scale-95 disabled:opacity-35 cursor-pointer ${
+              className={`w-10 h-10 rounded-full flex items-center justify-center transition-all hover:scale-105 active:scale-90 disabled:opacity-35 cursor-pointer ${
                 currentTrack
-                  ? 'bg-gradient-to-br from-[#FF4B42] to-[#B91C1C] text-white shadow-[0_8px_22px_rgba(239,68,68,0.48)]'
+                  ? 'bg-zinc-900 dark:bg-gradient-to-br dark:from-[#FF4B42] dark:to-[#B91C1C] text-white shadow-md dark:shadow-[0_8px_22px_rgba(239,68,68,0.48)]'
                   : 'bg-zinc-900/15 dark:bg-white/15 text-zinc-600 dark:text-white/60'
               }`}
             >
@@ -468,7 +581,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             <div className="relative flex-1 h-4 flex items-center group cursor-pointer">
               <div className="w-full h-1.5 rounded-full bg-zinc-900/12 dark:bg-white/18 overflow-hidden group-hover:h-2 transition-[height]">
                 <div
-                  className={`h-full bg-gradient-to-r from-[#EF4444] to-[#FF6B63] dark:from-white dark:via-[#FF6B63] dark:to-[#EF4444] rounded-full ${
+                  className={`h-full bg-zinc-900 dark:bg-gradient-to-r dark:from-white dark:via-[#FF6B63] dark:to-[#EF4444] rounded-full ${
                     isSeeking ? 'transition-none' : 'transition-[width,background-color] duration-150'
                   }`}
                   style={{ width: `${progressPercent}%` }}
@@ -626,4 +739,4 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
       </div>
     </footer>
   );
-};
+});

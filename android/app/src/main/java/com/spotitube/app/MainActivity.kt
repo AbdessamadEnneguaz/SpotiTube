@@ -6,11 +6,17 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -28,12 +34,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: BackgroundWebView
+    private lateinit var themePrefs: SharedPreferences
     private val nativeAudioDsp = NativeAudioDsp()
     private lateinit var nativeAudioDownloader: NativeAudioDownloader
     @Volatile
@@ -108,6 +113,10 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
+        themePrefs = getSharedPreferences("kiddwave_prefs", Context.MODE_PRIVATE)
+        val initialIsDark = themePrefs.getBoolean("is_dark_theme", true)
+
         nativeAudioDownloader = NativeAudioDownloader(applicationContext)
         requestNotificationPermissionIfNeeded()
 
@@ -125,7 +134,11 @@ class MainActivity : AppCompatActivity() {
         WebView.setWebContentsDebuggingEnabled(false)
 
         webView = BackgroundWebView(this).apply {
-            setBackgroundColor(0xFF070607.toInt())
+            setBackgroundColor(if (initialIsDark) 0xFF070607.toInt() else 0xFFF4F5F7.toInt())
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            isNestedScrollingEnabled = true
             isFocusable = true
             isFocusableInTouchMode = true
             settings.javaScriptEnabled = true
@@ -133,6 +146,9 @@ class MainActivity : AppCompatActivity() {
             settings.databaseEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.cacheMode = WebSettings.LOAD_DEFAULT
+            settings.setSupportZoom(false)
+            settings.builtInZoomControls = false
+            settings.displayZoomControls = false
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             @Suppress("DEPRECATION")
@@ -146,6 +162,10 @@ class MainActivity : AppCompatActivity() {
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 settings.safeBrowsingEnabled = true
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                settings.offscreenPreRaster = true
             }
             val baseUa = settings.userAgentString.replace("; wv", "").trim()
             settings.userAgentString = "$baseUa KiddwaveAndroid/${BuildConfig.VERSION_NAME}"
@@ -281,6 +301,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         setContentView(webView)
+        applyNativeTheme(initialIsDark)
         webView.requestFocus()
         val configuredUrl = BuildConfig.APP_URL.takeIf { it.startsWith("https://") }
             ?: getString(R.string.app_url).takeIf { it.startsWith("https://") }
@@ -305,45 +326,28 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun isDeviceOnline(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } else {
+            @Suppress("DEPRECATION")
+            cm.activeNetworkInfo?.isConnected == true
+        }
+    }
+
     private fun loadRemoteOrBundled(remoteUrl: String) {
-        Thread {
-            val remoteReachable = try {
-                val parsed = Uri.parse(remoteUrl)
-                if (!isAllowedAppUri(parsed)) {
-                    false
-                } else {
-                    val conn = (URL(remoteUrl).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "HEAD"
-                        connectTimeout = 2500
-                        readTimeout = 2500
-                        instanceFollowRedirects = true
-                    }
-                    try {
-                        val code = conn.responseCode
-                        val finalUrl = conn.url?.toString().orEmpty()
-                        val finalUri = Uri.parse(finalUrl)
-                        code in 200..399 &&
-                            isAllowedAppUri(finalUri) &&
-                            !finalUrl.contains("__cookie_check") &&
-                            !finalUrl.contains("accounts.google.com")
-                    } finally {
-                        conn.disconnect()
-                    }
-                }
-            } catch (_: Exception) {
-                false
-            }
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    if (remoteReachable) {
-                        webView.loadUrl(remoteUrl)
-                    } else {
-                        loadedBundledFallback = true
-                        webView.loadUrl(BUNDLED_APP_URL)
-                    }
-                }
-            }
-        }.start()
+        val parsed = runCatching { Uri.parse(remoteUrl) }.getOrNull()
+        if (!isAllowedAppUri(parsed) || !isDeviceOnline()) {
+            loadedBundledFallback = true
+            webView.loadUrl(BUNDLED_APP_URL)
+            return
+        }
+        // Start loading immediately (0ms delay) instead of blocking on a 2.5s HEAD probe;
+        // onReceivedError / onReceivedHttpError automatically fall back to bundled assets.
+        webView.loadUrl(remoteUrl)
     }
 
     private fun switchToBundledFallback() {
@@ -432,6 +436,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyNativeTheme(isDark: Boolean) {
+        val bgColor = if (isDark) 0xFF070607.toInt() else 0xFFF4F5F7.toInt()
+        webView.setBackgroundColor(bgColor)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = bgColor
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = bgColor
+        WindowCompat.getInsetsController(window, webView).apply {
+            isAppearanceLightStatusBars = !isDark
+            isAppearanceLightNavigationBars = !isDark
+        }
+    }
+
+    private fun handleBridgeSetAppTheme(isDark: Boolean) {
+        runOnUiThread {
+            val activeUri = try { Uri.parse(webView.url.orEmpty()) } catch (_: Exception) { null }
+            if (!isAllowedAppUri(activeUri)) return@runOnUiThread
+            if (::themePrefs.isInitialized) {
+                themePrefs.edit().putBoolean("is_dark_theme", isDark).apply()
+            }
+            applyNativeTheme(isDark)
+        }
+    }
+
+    private fun handleBridgePerformHaptic() {
+        runOnUiThread {
+            val activeUri = try { Uri.parse(webView.url.orEmpty()) } catch (_: Exception) { null }
+            if (!isAllowedAppUri(activeUri)) return@runOnUiThread
+            webView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
     inner class KiddwaveBridge {
         @JavascriptInterface
         fun getAppVersion(): String = BuildConfig.VERSION_NAME
@@ -439,6 +475,16 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun applyAudioSettings(settingsJson: String) {
             handleBridgeAudioSettings(settingsJson)
+        }
+
+        @JavascriptInterface
+        fun setAppTheme(isDark: Boolean) {
+            handleBridgeSetAppTheme(isDark)
+        }
+
+        @JavascriptInterface
+        fun performHaptic() {
+            handleBridgePerformHaptic()
         }
 
         @JavascriptInterface
@@ -548,6 +594,16 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun applyAudioSettings(settingsJson: String) {
             handleBridgeAudioSettings(settingsJson)
+        }
+
+        @JavascriptInterface
+        fun setAppTheme(isDark: Boolean) {
+            handleBridgeSetAppTheme(isDark)
+        }
+
+        @JavascriptInterface
+        fun performHaptic() {
+            handleBridgePerformHaptic()
         }
 
         @JavascriptInterface

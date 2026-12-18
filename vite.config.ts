@@ -71,6 +71,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/**', '**/*.apk'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /\.apk$/i, /^\/app-version\.json$/i],
           runtimeCaching: [

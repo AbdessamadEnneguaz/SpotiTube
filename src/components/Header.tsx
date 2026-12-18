@@ -91,7 +91,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
     currentView === 'mixes' || currentView === 'countries' || currentView === 'charts';
 
   return (
-    <header className="sticky top-0 z-30 bg-white/75 dark:bg-[#070506]/72 backdrop-blur-md border-b border-zinc-900/[0.08] dark:border-white/[0.06] px-3 sm:px-4 md:px-5 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:py-2.5 flex flex-col gap-2 shrink-0 transition-colors duration-200">
+    <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#070506]/88 md:backdrop-blur-sm border-b border-zinc-900/[0.08] dark:border-white/[0.06] px-3 sm:px-4 md:px-5 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:py-2.5 flex flex-col gap-2 shrink-0 transition-colors duration-200">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4">
         {/* Mobile Row 1: Styled Brand Crest or Back + Theme Switch & Actions */}
         <div className="flex items-center justify-between gap-2 sm:hidden">
@@ -179,13 +179,13 @@ export const Header: React.FC<HeaderProps> = React.memo(({
             onClick={onNavigateHome}
             title="Home"
             aria-label="Home"
-            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition-all cursor-pointer shrink-0 border ${
+            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0 border ${
               currentView === 'home'
-                ? 'bg-[#EF4444]/12 dark:bg-zinc-800 text-[#DC2626] dark:text-white border-[#EF4444]/45 shadow-[0_0_16px_rgba(239,68,68,0.2)]'
-                : 'bg-white/85 dark:bg-zinc-900/90 hover:bg-white dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white border-zinc-900/10 dark:border-white/[0.08]'
+                ? 'bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-800 dark:text-white dark:border-[#EF4444]/45 shadow-sm'
+                : 'bg-white/90 dark:bg-zinc-900/90 hover:bg-white dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white border-zinc-900/10 dark:border-white/[0.08]'
             }`}
           >
-            <Home className={`w-4 h-4 sm:w-[18px] sm:h-[18px] ${currentView === 'home' ? 'text-[#EF4444]' : ''}`} />
+            <Home className={`w-4 h-4 sm:w-[18px] sm:h-[18px] ${currentView === 'home' ? 'text-white dark:text-[#EF4444]' : ''}`} />
           </button>
 
           <div ref={searchWrapperRef} className="relative flex-1 min-w-0">
@@ -275,7 +275,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
               <div
                 role="listbox"
                 aria-label="Search history suggestions"
-                className="animate-dropdown-reveal absolute -left-11 right-0 sm:-left-4 sm:-right-4 top-full mt-2.5 bg-white/95 dark:bg-[#141416]/95 backdrop-blur-2xl border border-zinc-900/12 dark:border-white/[0.12] rounded-2xl shadow-[0_24px_56px_rgba(0,0,0,0.28)] dark:shadow-[0_24px_56px_rgba(0,0,0,0.92)] overflow-hidden z-50"
+                className="animate-dropdown-reveal absolute -left-11 right-0 sm:-left-4 sm:-right-4 top-full mt-2.5 bg-white dark:bg-[#141416] border border-zinc-900/12 dark:border-white/[0.12] rounded-2xl shadow-[0_20px_48px_rgba(15,23,42,0.18)] dark:shadow-[0_24px_56px_rgba(0,0,0,0.92)] overflow-hidden z-50"
               >
                 <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-900/[0.07] dark:border-white/[0.07] bg-zinc-50/80 dark:bg-white/[0.02]">
                   <span className="text-xs font-bold tracking-wide text-zinc-700 dark:text-zinc-300 flex items-center gap-2">

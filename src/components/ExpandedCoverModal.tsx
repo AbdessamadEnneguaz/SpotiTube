@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Play,
@@ -37,6 +37,11 @@ import { findActiveLyricIndex } from '../utils/lrcParser';
 import { computeAutoSyncOffset } from '../utils/lyricsSync';
 import { useSyncedPlaybackTime } from '../utils/useSyncedPlaybackTime';
 import { useAlbumColor } from '../utils/useAlbumColor';
+import {
+  applyRubberBand,
+  shouldDismissSheetOnDrag,
+  triggerHapticTap,
+} from '../utils/touchGestures';
 import { CoverImage } from './CoverImage';
 
 interface ExpandedCoverModalProps {
@@ -116,8 +121,47 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
   const [isLoadingArtist, setIsLoadingArtist] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [isDraggingSheet, setIsDraggingSheet] = useState(false);
+  const dragStartRef = useRef<{ pointerId: number; startY: number; startTime: number } | null>(null);
 
   const albumPalette = useAlbumColor(imgSrc || track?.thumbnail, track?.youtubeId);
+
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    dragStartRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startTime: performance.now(),
+    };
+    setIsDraggingSheet(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handleHeaderPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = dragStartRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    const deltaY = e.clientY - start.startY;
+    setDragOffsetY(deltaY > 0 ? deltaY : applyRubberBand(deltaY, 36));
+  };
+
+  const handleHeaderPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = dragStartRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    const deltaY = e.clientY - start.startY;
+    const elapsedMs = Math.max(1, performance.now() - start.startTime);
+    dragStartRef.current = null;
+    setIsDraggingSheet(false);
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    if (shouldDismissSheetOnDrag({ dy: deltaY, elapsedMs, thresholdPx: 100 })) {
+      triggerHapticTap();
+      setDragOffsetY(0);
+      onClose();
+    } else {
+      setDragOffsetY(0);
+    }
+  };
 
   const primaryArtistName = useMemo(
     () => (track ? extractPrimaryArtistName(track.artist) : ''),
@@ -257,7 +301,13 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`Track and artist details for ${track.title}`}
-      className="fixed inset-0 z-50 flex flex-col bg-[#070607]/98 text-[#F4F1F1] overflow-hidden"
+      style={{
+        transform: dragOffsetY !== 0 ? `translate3d(0, ${dragOffsetY}px, 0)` : undefined,
+        opacity: dragOffsetY > 0 ? Math.max(0.35, 1 - dragOffsetY / 420) : undefined,
+      }}
+      className={`fixed inset-0 z-50 flex flex-col bg-[#070607]/98 text-[#F4F1F1] overflow-hidden ${
+        isDraggingSheet ? 'transition-none will-change-transform' : 'transition-[transform,opacity] duration-300 ease-out'
+      }`}
     >
       {/* Dynamic Album-Art Color & Artwork Backdrop */}
       <div className="absolute inset-0 overflow-hidden pointer-events-none -z-10">
@@ -265,7 +315,7 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
           src={imgSrc || track.thumbnail}
           alt=""
           referrerPolicy="no-referrer"
-          className="w-full h-full object-cover blur-3xl scale-125 opacity-20"
+          className="w-full h-full object-cover blur-xl md:blur-2xl scale-115 opacity-20"
         />
         <div
           className="absolute inset-0 transition-colors duration-700"
@@ -275,8 +325,16 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
         />
       </div>
 
-      {/* Sticky Top Header */}
-      <div className="px-4 sm:px-6 py-3.5 flex items-center justify-between border-b border-white/[0.08] shrink-0 bg-black/25 backdrop-blur-xl">
+      {/* Sticky Top Header (Swipe down to close) */}
+      <div
+        onPointerDown={handleHeaderPointerDown}
+        onPointerMove={handleHeaderPointerMove}
+        onPointerUp={handleHeaderPointerEnd}
+        onPointerCancel={handleHeaderPointerEnd}
+        className="px-4 sm:px-6 pt-[max(0.65rem,env(safe-area-inset-top))] pb-3.5 flex flex-col border-b border-white/[0.08] shrink-0 bg-[#0B080A]/82 md:backdrop-blur-md touch-none cursor-grab active:cursor-grabbing"
+      >
+        <div className="sm:hidden w-12 h-1 rounded-full bg-white/25 mx-auto mb-2" />
+        <div className="flex items-center justify-between w-full">
         <button
           type="button"
           onClick={onClose}
@@ -303,6 +361,7 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
         >
           <X className="w-5 h-5" />
         </button>
+        </div>
       </div>
 
       {/* Scrollable Studio Two-Column Workspace */}
@@ -540,7 +599,7 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
               style={{
                 background: `linear-gradient(155deg, rgba(${albumPalette.rgbTuple}, 0.58) 0%, rgba(16, 12, 14, 0.92) 100%)`,
               }}
-              className="w-full rounded-2xl p-4 sm:p-5 mt-4 backdrop-blur-xl border border-white/18 shadow-[0_18px_42px_rgba(0,0,0,0.48)] transition-colors duration-700 space-y-3"
+              className="w-full rounded-2xl p-4 sm:p-5 mt-4 border border-white/18 shadow-[0_14px_34px_rgba(0,0,0,0.42)] transition-colors duration-700 space-y-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -580,7 +639,7 @@ export const ExpandedCoverModal: React.FC<ExpandedCoverModalProps> = ({
                         onClick={() => onSeek(Math.max(0, line.time - autoSyncOffset))}
                         className={`block w-full text-left font-display leading-snug tracking-tight transition-all cursor-pointer ${
                           isActivePreview
-                            ? 'rounded-xl bg-white/[0.14] backdrop-blur-md border border-white/20 px-3.5 py-2 text-base sm:text-lg font-extrabold text-white shadow-md'
+                            ? 'rounded-xl bg-white/[0.15] border border-white/22 px-3.5 py-2 text-base sm:text-lg font-extrabold text-white shadow-md'
                             : 'px-2 py-0.5 text-sm sm:text-base font-bold text-white/65 hover:text-white'
                         }`}
                       >

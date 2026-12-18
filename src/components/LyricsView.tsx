@@ -13,6 +13,11 @@ import { computeAutoSyncOffset } from '../utils/lyricsSync';
 import { useSyncedPlaybackTime } from '../utils/useSyncedPlaybackTime';
 import { formatDuration } from '../utils/formatters';
 import { useAlbumColor } from '../utils/useAlbumColor';
+import {
+  applyRubberBand,
+  shouldDismissSheetOnDrag,
+  triggerHapticTap,
+} from '../utils/touchGestures';
 import { CoverImage } from './CoverImage';
 
 interface LyricsViewProps {
@@ -50,8 +55,47 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   const [isFullScreen, setIsFullScreen] = useState(true);
   const [isSeeking, setIsSeeking] = useState(false);
   const [seekValue, setSeekValue] = useState(0);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [isDraggingSheet, setIsDraggingSheet] = useState(false);
+  const dragStartRef = useRef<{ pointerId: number; startY: number; startTime: number } | null>(null);
 
   const palette = useAlbumColor(track?.thumbnail, track?.youtubeId);
+
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    dragStartRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startTime: performance.now(),
+    };
+    setIsDraggingSheet(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handleHeaderPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const start = dragStartRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    const deltaY = e.clientY - start.startY;
+    setDragOffsetY(deltaY > 0 ? deltaY : applyRubberBand(deltaY, 36));
+  };
+
+  const handleHeaderPointerEnd = (e: React.PointerEvent<HTMLElement>) => {
+    const start = dragStartRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    const deltaY = e.clientY - start.startY;
+    const elapsedMs = Math.max(1, performance.now() - start.startTime);
+    dragStartRef.current = null;
+    setIsDraggingSheet(false);
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    if (shouldDismissSheetOnDrag({ dy: deltaY, elapsedMs, thresholdPx: 100 })) {
+      triggerHapticTap();
+      setDragOffsetY(0);
+      onClose();
+    } else {
+      setDragOffsetY(0);
+    }
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -140,7 +184,13 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={track ? `Lyrics for ${track.title}` : 'Live Synced Lyrics'}
-      className={`fixed z-[60] flex flex-col transition-all duration-500 shadow-[0_28px_80px_rgba(0,0,0,0.95)] select-none text-white overflow-hidden bg-[#080607] ${
+      style={{
+        transform: dragOffsetY !== 0 ? `translate3d(0, ${dragOffsetY}px, 0)` : undefined,
+        opacity: dragOffsetY > 0 ? Math.max(0.35, 1 - dragOffsetY / 420) : undefined,
+      }}
+      className={`fixed z-[60] flex flex-col ${
+        isDraggingSheet ? 'transition-none will-change-transform' : 'transition-[transform,opacity] duration-300 ease-out'
+      } shadow-[0_28px_80px_rgba(0,0,0,0.9)] select-none text-white overflow-hidden bg-[#080607] ${
         isFullScreen
           ? 'inset-0'
           : 'top-0 right-0 bottom-0 sm:bottom-[88px] w-full sm:w-[460px] md:w-[540px] border-l border-white/12'
@@ -154,7 +204,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
             alt=""
             youtubeId={track.youtubeId}
             loading="eager"
-            className="w-full h-full object-cover blur-3xl scale-125 opacity-35"
+            className="w-full h-full object-cover blur-xl md:blur-2xl scale-115 opacity-32"
           />
         )}
         <div
@@ -165,8 +215,16 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
         />
       </div>
 
-      {/* Floating Frosted Studio Header */}
-      <header className="relative px-4 sm:px-7 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3.5 flex items-center justify-between gap-3 bg-black/28 backdrop-blur-2xl border-b border-white/10 shrink-0">
+      {/* Floating Frosted Studio Header (Swipe down to close) */}
+      <header
+        onPointerDown={handleHeaderPointerDown}
+        onPointerMove={handleHeaderPointerMove}
+        onPointerUp={handleHeaderPointerEnd}
+        onPointerCancel={handleHeaderPointerEnd}
+        className="relative px-4 sm:px-7 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3.5 flex flex-col bg-[#0B080A]/80 md:backdrop-blur-md border-b border-white/10 shrink-0 touch-none cursor-grab active:cursor-grabbing"
+      >
+        <div className="sm:hidden w-12 h-1 rounded-full bg-white/25 mx-auto mb-2.5" />
+        <div className="flex items-center justify-between gap-3 w-full">
         <div className="flex items-center gap-3 min-w-0 flex-1">
           {track ? (
             <div className="relative w-11 h-11 rounded-xl overflow-hidden shrink-0 border border-white/20 shadow-[0_6px_18px_rgba(0,0,0,0.45)]">
@@ -234,6 +292,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
             <ChevronDown className="w-5 h-5" />
           </button>
         </div>
+        </div>
       </header>
 
       {/* Scrollable Studio-Glass Lyrics Canvas with Soft Vertical Alpha Mask */}
@@ -270,7 +329,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                   }}
                   className={`block w-full text-left font-display leading-snug tracking-tight origin-left transition-all duration-300 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
                     isActive
-                      ? 'rounded-2xl bg-white/[0.13] backdrop-blur-md border border-white/22 shadow-[0_14px_38px_rgba(0,0,0,0.35)] px-5 py-3.5 text-2xl sm:text-3xl md:text-4xl font-extrabold text-white scale-[1.02]'
+                      ? 'rounded-2xl bg-white/[0.14] border border-white/24 shadow-[0_12px_30px_rgba(0,0,0,0.32)] px-5 py-3.5 text-2xl sm:text-3xl md:text-4xl font-extrabold text-white scale-[1.02]'
                       : isPast
                         ? 'px-3 py-1.5 text-xl sm:text-2xl md:text-3xl font-bold text-white/32 hover:text-white/80'
                         : 'px-3 py-1.5 text-xl sm:text-2xl md:text-3xl font-bold text-white/62 hover:text-white'
@@ -281,7 +340,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
               );
             })
           ) : plainLines.length > 0 ? (
-            <div className="rounded-3xl bg-white/[0.06] backdrop-blur-md border border-white/12 p-6 sm:p-8 space-y-4">
+            <div className="rounded-3xl bg-white/[0.08] border border-white/12 p-6 sm:p-8 space-y-4">
               {plainLines.map((line, idx) => (
                 <p
                   key={idx}
@@ -311,7 +370,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
 
       {/* Floating Translucent Glass Transport Dock */}
       <div className="px-4 sm:px-8 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 shrink-0">
-        <div className="max-w-xl mx-auto rounded-3xl bg-black/45 backdrop-blur-2xl border border-white/14 shadow-[0_18px_46px_rgba(0,0,0,0.55)] px-5 py-3.5 space-y-2.5">
+        <div className="max-w-xl mx-auto rounded-3xl bg-[#0D0A0C]/86 md:backdrop-blur-md border border-white/14 shadow-[0_16px_40px_rgba(0,0,0,0.5)] px-5 py-3.5 space-y-2.5">
           {/* Interactive Progress Scrubber */}
           <div className="space-y-1">
             <div className="relative h-5 flex items-center group cursor-pointer">

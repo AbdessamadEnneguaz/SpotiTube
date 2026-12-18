@@ -85,15 +85,16 @@ export class KiddwaveAudioEngine {
       const inputGain = ctx.createGain();
       inputGain.gain.value = 1;
 
+      // Subtle Spotify-style transparent mastering: keeps original track clean & punchy with gentle polish
       const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -19;
-      compressor.knee.value = 18;
-      compressor.ratio.value = 3.5;
-      compressor.attack.value = 0.008;
-      compressor.release.value = 0.24;
+      compressor.threshold.value = -10;
+      compressor.knee.value = 24;
+      compressor.ratio.value = 1.8;
+      compressor.attack.value = 0.02;
+      compressor.release.value = 0.3;
 
       const makeupGain = ctx.createGain();
-      makeupGain.gain.value = 1.24;
+      makeupGain.gain.value = 1.06;
 
       const headroomGain = ctx.createGain();
       headroomGain.gain.value = 1.0;
@@ -107,13 +108,13 @@ export class KiddwaveAudioEngine {
         return filter;
       });
 
-      // Fast transparent peak limiter after EQ so strong bass boosts never digitally clip
+      // Transparent true-peak safety limiter so EQ boosts never clip or buzz
       const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -1.2;
-      limiter.knee.value = 3;
-      limiter.ratio.value = 14;
-      limiter.attack.value = 0.002;
-      limiter.release.value = 0.09;
+      limiter.threshold.value = -1.0;
+      limiter.knee.value = 2;
+      limiter.ratio.value = 10;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.12;
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -274,14 +275,14 @@ export class KiddwaveAudioEngine {
     if (this.compressorNode && this.makeupGainNode) {
       if (settings.normalizationEnabled) {
         try {
-          this.compressorNode.threshold.setTargetAtTime(-19, now, 0.03);
-          this.compressorNode.knee.setTargetAtTime(18, now, 0.03);
-          this.compressorNode.ratio.setTargetAtTime(3.5, now, 0.03);
-          this.makeupGainNode.gain.setTargetAtTime(1.24, now, 0.03);
+          this.compressorNode.threshold.setTargetAtTime(-10, now, 0.03);
+          this.compressorNode.knee.setTargetAtTime(24, now, 0.03);
+          this.compressorNode.ratio.setTargetAtTime(1.8, now, 0.03);
+          this.makeupGainNode.gain.setTargetAtTime(1.06, now, 0.03);
         } catch {
-          this.compressorNode.threshold.value = -19;
-          this.compressorNode.ratio.value = 3.5;
-          this.makeupGainNode.gain.value = 1.24;
+          this.compressorNode.threshold.value = -10;
+          this.compressorNode.ratio.value = 1.8;
+          this.makeupGainNode.gain.value = 1.06;
         }
       } else {
         // Transparent bypass: 1:1 ratio and 0 dB threshold leave signal untouched

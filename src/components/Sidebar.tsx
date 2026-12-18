@@ -26,6 +26,7 @@ import {
   computeDrawerDragOffset,
   resolveDrawerSnapState,
 } from '../utils/libraryDrawer';
+import { triggerHapticTap } from '../utils/touchGestures';
 
 interface SidebarProps {
   currentView: AppView;
@@ -198,6 +199,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       });
 
       setMobileDragX(null);
+      if (shouldOpen !== drag.wasOpen) {
+        triggerHapticTap();
+      }
       onMobileOpenChange(shouldOpen);
     },
     [onMobileOpenChange]
@@ -394,7 +398,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 : 'hover:bg-zinc-900/[0.05] dark:hover:bg-white/[0.06] text-zinc-800 dark:text-zinc-200'
             }`}
           >
-            <div className="w-11 h-11 rounded-lg shrink-0 bg-gradient-to-br from-[#2B0A0D] to-[#110C0D] border border-[#EF4444]/35 flex items-center justify-center text-[#EF4444]">
+            <div className="w-11 h-11 rounded-lg shrink-0 bg-zinc-900 dark:bg-gradient-to-br dark:from-[#2B0A0D] dark:to-[#110C0D] border border-zinc-900/10 dark:border-[#EF4444]/35 flex items-center justify-center text-white dark:text-[#EF4444]">
               <HardDriveDownload className="w-5 h-5" />
             </div>
             <div className="min-w-0 flex-1">
@@ -719,7 +723,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 }
               : undefined
           }
-          className={`relative h-full bg-white/80 dark:bg-zinc-950/76 backdrop-blur-md border border-zinc-900/10 dark:border-white/[0.08] rounded-2xl flex flex-col text-zinc-600 dark:text-zinc-400 text-sm overflow-hidden shadow-[0_16px_44px_-16px_rgba(0,0,0,0.45)] ${
+          className={`relative h-full bg-white/94 dark:bg-zinc-950/90 border border-zinc-900/10 dark:border-white/[0.08] rounded-2xl flex flex-col text-zinc-600 dark:text-zinc-400 text-sm overflow-hidden shadow-[0_12px_32px_-16px_rgba(15,23,42,0.18)] dark:shadow-[0_16px_44px_-16px_rgba(0,0,0,0.45)] ${
             desktopDragX === null
               ? 'transition-[width,opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
               : ''
@@ -783,10 +787,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             onPointerUp={handleMobilePointerEnd}
             onPointerCancel={handleMobilePointerEnd}
             aria-label="Swipe or tap to open Your Library"
-            className="md:hidden fixed left-0 top-[44%] -translate-y-1/2 z-[35] w-6 h-16 rounded-r-2xl bg-white/86 dark:bg-zinc-950/82 backdrop-blur-xl border border-l-0 border-zinc-900/15 dark:border-white/15 shadow-[4px_8px_22px_rgba(0,0,0,0.38)] flex flex-col items-center justify-center gap-1 text-[#EF4444] cursor-pointer touch-none active:scale-95 transition-transform"
+            className="md:hidden fixed left-0 top-[52%] -translate-y-1/2 z-[35] w-4 h-16 rounded-r-xl bg-white/92 dark:bg-zinc-950/88 border border-l-0 border-zinc-900/15 dark:border-white/15 shadow-[2px_6px_16px_rgba(0,0,0,0.22)] flex flex-col items-center justify-center text-zinc-700 dark:text-[#EF4444] cursor-pointer touch-none active:scale-95 transition-transform"
           >
-            <span className="w-1 h-4 rounded-full bg-[#EF4444]/85" />
-            <ChevronRight className="w-3.5 h-3.5" />
+            <span className="w-1 h-6 rounded-full bg-zinc-700/70 dark:bg-[#EF4444]/85" />
           </button>,
           document.body
         )}
@@ -798,7 +801,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             {/* Backdrop Scrim */}
             <div
               onClick={() => onMobileOpenChange(false)}
-              className="absolute inset-0 bg-black/55 backdrop-blur-[2px] transition-opacity duration-200"
+              className="absolute inset-0 bg-black/50 transition-opacity duration-200"
               style={{
                 opacity: Math.max(0, Math.min(1, 1 + mobileTranslatePx / MOBILE_DRAWER_WIDTH)),
               }}
@@ -815,7 +818,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 width: `${MOBILE_DRAWER_WIDTH}px`,
                 transform: `translate3d(${mobileTranslatePx}px, 0, 0)`,
               }}
-              className={`absolute inset-y-2 left-2 max-w-[84vw] bg-white/95 dark:bg-[#0D0B0C]/95 backdrop-blur-md border border-zinc-900/12 dark:border-white/[0.1] rounded-2xl flex flex-col text-zinc-700 dark:text-zinc-300 text-sm overflow-hidden shadow-[0_22px_56px_rgba(0,0,0,0.6)] ${
+              className={`absolute inset-y-2 left-2 max-w-[84vw] bg-white dark:bg-[#0D0B0C] border border-zinc-900/12 dark:border-white/[0.1] rounded-2xl flex flex-col text-zinc-700 dark:text-zinc-300 text-sm overflow-hidden shadow-[0_22px_56px_rgba(0,0,0,0.45)] ${
                 mobileDragX === null
                   ? 'transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
                   : ''

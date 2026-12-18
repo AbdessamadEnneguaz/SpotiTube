@@ -27,11 +27,22 @@ export function saveThemeMode(mode: AppThemeMode): void {
 export function applyThemeModeToDocument(mode: AppThemeMode): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  if (mode === 'dark') {
+  const isDark = mode === 'dark';
+  if (isDark) {
     root.classList.add('dark');
     root.style.colorScheme = 'dark';
   } else {
     root.classList.remove('dark');
     root.style.colorScheme = 'light';
+  }
+  try {
+    const win = window as unknown as {
+      KiddwaveAndroid?: { setAppTheme?: (dark: boolean) => void };
+      SpotiTubeAndroid?: { setAppTheme?: (dark: boolean) => void };
+    };
+    const bridge = win.KiddwaveAndroid ?? win.SpotiTubeAndroid;
+    bridge?.setAppTheme?.(isDark);
+  } catch {
+    // Ignore outside Android wrapper
   }
 }

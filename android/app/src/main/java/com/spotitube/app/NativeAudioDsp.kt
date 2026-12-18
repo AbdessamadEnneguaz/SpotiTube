@@ -96,7 +96,7 @@ class NativeAudioDsp {
                     val numBands = eq.numberOfBands.toInt()
                     for (b in 0 until numBands) {
                         val centerHz = (eq.getCenterFreq(b.toShort()) / 1000.0).coerceAtLeast(20.0)
-                        val dbGain = interpolateDbForFrequency(centerHz, targetDbs)
+                        val dbGain = interpolateDbForFrequency(centerHz, targetDbs).coerceIn(-9.0, 9.0)
                         val mb = (dbGain * 100.0).roundToInt().coerceIn(minMb, maxMb)
                         eq.setBandLevel(b.toShort(), mb.toShort())
                     }
@@ -113,8 +113,9 @@ class NativeAudioDsp {
         try {
             bassBoost?.let { bb ->
                 val lowDb = targetDbs[0]
-                if (bb.strengthSupported && lowDb > 0.5) {
-                    val strength = ((lowDb / 12.0) * 650.0).roundToInt().coerceIn(0, 750)
+                // Keep BassBoost off on Flat/mild curves and softly capped so speakers never buzz or drone
+                if (bb.strengthSupported && lowDb > 2.0) {
+                    val strength = (((lowDb - 2.0) / 10.0) * 220.0).roundToInt().coerceIn(0, 220)
                     bb.setStrength(strength.toShort())
                     bb.enabled = true
                 } else {
@@ -128,7 +129,8 @@ class NativeAudioDsp {
         try {
             loudnessEnhancer?.let { le ->
                 if (normalizationEnabled) {
-                    le.setTargetGain(380)
+                    // Subtle Spotify-style warmth (+0.9 dB) instead of harsh +3.8 dB clipping
+                    le.setTargetGain(90)
                     le.enabled = true
                 } else {
                     le.enabled = false
